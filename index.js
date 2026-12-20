@@ -28,6 +28,14 @@ import {
   friendlyError,
 } from './extractor.js';
 import { generate3dGif } from './gif3d.js';
+import {
+  initAccessStore,
+  getOrCreateUserCode,
+  verifyCode,
+  createSession,
+  verifySession,
+  getAccessStats,
+} from './accessStore.js';
 
 /* ============================================================
    Beautify helpers (CommonJS default import fix)
@@ -89,12 +97,14 @@ if (!BOT_TOKEN) {
   process.exit(1);
 }
 
+initAccessStore();
+
 const bot = new Bot(BOT_TOKEN);
 let channelChatId = null;
 let botUsername = null;
 
 /* ============================================================
-   3D GIF asset (generated once at boot)
+   3D GIF asset
    ============================================================ */
 
 let ANIMATION_3D = null;
@@ -127,22 +137,27 @@ Paste any website link and I'll return:
 
   needUrl: `🔗 <b>Send me a website link</b>\n\nExample: <code>https://example.com</code>${FOOTER}`,
 
-  gate: `🔒 <b>Channel required</b>\n\nTo use <b>${BRAND_NAME}</b>, please join our channel first:\n\n📢 <b>@${CHANNEL_USERNAME}</b>\n\nTap <b>Join Channel</b>, then <b>I've joined — Verify</b>.`,
+  gate: `🔒 <b>Channel required</b>\n\nTo use <b>${BRAND_NAME}</b> and unlock the website, please join our channel first:\n\n📢 <b>@${CHANNEL_USERNAME}</b>\n\nTap <b>Join Channel</b>, then <b>I've joined — Verify</b>.`,
 
-  verified: `✅ <b>Verified!</b>\n\nPaste any website link to extract its code.${FOOTER}`,
+  verified: `✅ <b>Verified!</b>\n\nYou can now paste any website link to extract its code.${FOOTER}`,
 };
 
 /* ============================================================
    Keyboards
    ============================================================ */
 
-function add3dButton(kb) {
-  if (!PUBLIC_URL || !PUBLIC_URL.startsWith('https://')) return kb;
-  const row = kb.row();
-  if (typeof row.webApp === 'function') {
-    row.webApp('🧊 3D Scanner', PUBLIC_URL);
-  } else {
-    row.url('🧊 3D Scanner', PUBLIC_URL);
+function webAppOrUrlButton(kb, label, url) {
+  if (!url) return kb;
+  if (url.startsWith('https://') && typeof kb.webApp === 'function') {
+    try { return kb.webApp(label, url); } catch { /* ignore */ }
+  }
+  return kb.url(label, url);
+}
+
+function addWebsiteButtons(kb) {
+  kb.row().text('🔑 Get Website Code', 'get_web_code');
+  if (PUBLIC_URL && PUBLIC_URL.startsWith('https://')) {
+    webAppOrUrlButton(kb, '🧊 Open 3D Website', PUBLIC_URL);
   }
   return kb;
 }
@@ -151,9 +166,10 @@ function buildStartKeyboard() {
   const kb = new InlineKeyboard();
   kb.url(`📢 @${CHANNEL_USERNAME}`, CHANNEL_URL);
   if (WA_OWNER_URL) kb.url('💬 WhatsApp Owner', WA_OWNER_URL);
-  add3dButton(kb);
+  addWebsiteButtons(kb);
   return kb;
 }
+
 function buildGateKeyboard() {
   const kb = new InlineKeyboard()
     .url(`📢 Join @${CHANNEL_USERNAME}`, CHANNEL_URL)
@@ -162,16 +178,32 @@ function buildGateKeyboard() {
   if (WA_OWNER_URL) kb.row().url('💬 WhatsApp Owner', WA_OWNER_URL);
   return kb;
 }
+
+function buildVerifiedKeyboard() {
+  const kb = new InlineKeyboard();
+  if (PUBLIC_URL && PUBLIC_URL.startsWith('https://')) {
+    webAppOrUrlButton(kb, '🧊 Open 3D Website', PUBLIC_URL);
+    kb.row();
+  }
+  if (WA_OWNER_URL) kb.url('💬 WhatsApp Owner', WA_OWNER_URL);
+  kb.url(`📢 @${CHANNEL_USERNAME}`, CHANNEL_URL);
+  return kb;
+}
+
 function buildContactKeyboard() {
   const kb = new InlineKeyboard();
   if (WA_OWNER_URL) kb.url('💬 WhatsApp Owner', WA_OWNER_URL);
   kb.url(`📢 @${CHANNEL_USERNAME}`, CHANNEL_URL);
-  add3dButton(kb);
+  kb.row().text('🔑 Get Website Code', 'get_web_code');
   return kb;
 }
+
 function buildUseBotKeyboard() {
   if (!botUsername) return undefined;
-  return new InlineKeyboard().url('🚀 Use Bot', `https://t.me/${botUsername}`);
+  const kb = new InlineKeyboard();
+  kb.url('🔑 Get Private Code', `https://t.me/${botUsername}?start=getcode`);
+  kb.url('🚀 Use Bot', `https://t.me/${botUsername}`);
+  return kb;
 }
 
 /* ============================================================
@@ -277,6 +309,43 @@ function safeBeautifyHtml(html) {
 }
 
 /* ============================================================
+   Private website code delivery
+   ============================================================ */
+
+async function sendPrivateWebsiteCode(ctx) {
+  const user = ctx.from;
+  const { code, created } = getOrCreateUserCode(user);
+
+  const lines = [
+    `🔑 <b>Your Private Website Code</b>`,
+    '',
+    `<code>${code}</code>`,
+    '',
+    `Use this code on the website to unlock the 3D Scanner:`,
+    `<a href="${PUBLIC_URL}">${escapeHtml(PUBLIC_URL)}</a>`,
+    '',
+    `▫️ This code is private to your Telegram account.`,
+    `▫️ Do not share it publicly.`,
+    `▫️ Valid while you stay in @${CHANNEL_USERNAME}.`,
+    created ? `\n🆕 Code generated just now.` : `\n♻️ Your existing private code.`,
+    FOOTER,
+  ];
+
+  const kb = new InlineKeyboard();
+  if (PUBLIC_URL && PUBLIC_URL.startsWith('https://')) {
+    webAppOrUrlButton(kb, '🧊 Open Website & Unlock', PUBLIC_URL);
+    kb.row();
+  }
+  kb.url(`📢 @${CHANNEL_USERNAME}`, CHANNEL_URL);
+
+  await ctx.reply(lines.join('\n'), {
+    parse_mode: 'HTML',
+    disable_web_page_preview: true,
+    reply_markup: kb,
+  });
+}
+
+/* ============================================================
    Channel notifications
    ============================================================ */
 
@@ -294,7 +363,13 @@ async function postJoinNotification(api, user) {
     ? `\n\n📢 Channel now has <b>${memberCount.toLocaleString()}</b> member${memberCount === 1 ? '' : 's'}.`
     : '';
 
-  const text = `🎉 <b>New member joined</b>\n\n👤 <b>${escapeHtml(name)}</b>${usernameLine}${countLine}\n\n📢 <b>@${CHANNEL_USERNAME}</b>`;
+  const text =
+    `🎉 <b>New member joined</b>\n\n` +
+    `👤 <b>${escapeHtml(name)}</b>${usernameLine}` +
+    countLine +
+    `\n\n🔑 <b>Need your private website code?</b>\n` +
+    `Tap <b>Get Private Code</b> below to open the bot and receive it privately.` +
+    `\n\n📢 <b>@${CHANNEL_USERNAME}</b>`;
 
   try {
     await api.sendMessage(channelChatId ?? CHANNEL_ID, text, {
@@ -366,7 +441,37 @@ bot.on('chat_member', async (ctx) => {
   const joined = newStatus === 'member' && (oldStatus === 'left' || oldStatus === 'kicked');
   if (!joined) return;
 
+  joinCache.delete(user.id);
+
   await postJoinNotification(ctx.api, user);
+
+  // If the user has already started the bot, DM their private code automatically
+  if (botUsername) {
+    const userStartedBot = Object.keys(joinCache).length >= 0; // always attempt
+    if (userStartedBot) {
+      try {
+        const { code } = getOrCreateUserCode(user);
+        const dmText =
+          `🎉 <b>Welcome to @${CHANNEL_USERNAME}!</b>\n\n` +
+          `🔑 <b>Your Private Website Code</b>\n<code>${code}</code>\n\n` +
+          `Use this code on the website to unlock the 3D Scanner:\n` +
+          `<a href="${PUBLIC_URL}">${escapeHtml(PUBLIC_URL)}</a>\n\n` +
+          `_Private to your account · do not share._` +
+          FOOTER;
+        const kb = new InlineKeyboard();
+        if (PUBLIC_URL.startsWith('https://')) {
+          webAppOrUrlButton(kb, '🧊 Open Website & Unlock', PUBLIC_URL);
+        }
+        await ctx.api.sendMessage(user.id, dmText, {
+          parse_mode: 'HTML',
+          disable_web_page_preview: true,
+          reply_markup: kb,
+        });
+      } catch (_) {
+        // Telegram forbids bots from DMing users who never started the bot. That's expected.
+      }
+    }
+  }
 });
 
 /* ============================================================
@@ -379,12 +484,15 @@ bot.callbackQuery('verify_join', async (ctx) => {
 
   const { ok } = await checkMembership(ctx);
   if (ok) {
-    await ctx.answerCallbackQuery({ text: '✅ Verified!', show_alert: false });
+    await ctx.answerCallbackQuery({ text: '✅ Verified! Sending your private code…', show_alert: false });
+
     await ctx.editMessageText(TEXTS.verified, {
       parse_mode: 'HTML',
       disable_web_page_preview: true,
-      reply_markup: buildContactKeyboard(),
+      reply_markup: buildVerifiedKeyboard(),
     }).catch(() => {});
+
+    await sendPrivateWebsiteCode(ctx);
     if (userId) await postVerifyNotification(ctx.api, ctx.from);
   } else {
     await ctx.answerCallbackQuery({
@@ -395,10 +503,39 @@ bot.callbackQuery('verify_join', async (ctx) => {
 });
 
 /* ============================================================
+   Get Website Code button
+   ============================================================ */
+
+bot.callbackQuery('get_web_code', async (ctx) => {
+  await ctx.answerCallbackQuery({ text: '🔑 Sending your private code…' });
+
+  const { ok } = await checkMembership(ctx);
+  if (!ok) {
+    await sendJoinGate(ctx);
+    return;
+  }
+
+  await sendPrivateWebsiteCode(ctx);
+});
+
+/* ============================================================
    Commands
    ============================================================ */
 
 bot.command('start', async (ctx) => {
+  const payload = String(ctx.match || '').trim().toLowerCase();
+
+  // Deep link: https://t.me/BOT?start=getcode
+  if (payload === 'getcode') {
+    const { ok } = await checkMembership(ctx);
+    if (!ok) {
+      await sendJoinGate(ctx);
+      return;
+    }
+    await sendPrivateWebsiteCode(ctx);
+    return;
+  }
+
   if (ANIMATION_3D) {
     try {
       await ctx.replyWithAnimation(new InputFile(ANIMATION_3D, 'fetch-3d.gif'), {
@@ -417,6 +554,15 @@ bot.command('start', async (ctx) => {
     disable_web_page_preview: true,
     reply_markup: buildStartKeyboard(),
   });
+});
+
+bot.command('code', async (ctx) => {
+  const { ok } = await checkMembership(ctx);
+  if (!ok) {
+    await sendJoinGate(ctx);
+    return;
+  }
+  await sendPrivateWebsiteCode(ctx);
 });
 
 /* ============================================================
@@ -708,6 +854,10 @@ async function resolveChannel() {
   }
 }
 
+/* ============================================================
+   Express server: website gate + extraction API
+   ============================================================ */
+
 function createWebApp() {
   const app = express();
   app.disable('x-powered-by');
@@ -740,13 +890,78 @@ function createWebApp() {
       ok: true,
       brand: BRAND_NAME,
       animation3d: Boolean(ANIMATION_3D),
+      channel: CHANNEL_USERNAME,
+      websiteGate: REQUIRE_JOIN,
+      access: getAccessStats(),
       timestamp: new Date().toISOString(),
     })
   );
 
-  /* ----- 3D Web UI extraction API ----- */
+  /* ----- Step 1: Verify private code ----- */
+  const verifyLimits = new Map();
+  app.post('/api/verify-code', (req, res) => {
+    const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const last = verifyLimits.get(ip) || 0;
+    if (now - last < 1500) {
+      return res.status(429).json({ ok: false, error: 'Too fast — wait a moment.' });
+    }
+    verifyLimits.set(ip, now);
+    if (verifyLimits.size > 3000) verifyLimits.clear();
+
+    const code = String(req.body?.code || '').trim();
+    const result = verifyCode(code);
+
+    if (!result.ok) {
+      return res.status(401).json({
+        ok: false,
+        error: 'Invalid code. Join the channel and get your private code from the bot.',
+      });
+    }
+
+    const session = createSession({ userId: result.userId, code: result.code });
+
+    return res.json({
+      ok: true,
+      token: session.token,
+      expiresAt: session.expiresAt,
+      userId: result.userId,
+      isMaster: Boolean(result.isMaster),
+    });
+  });
+
+  /* ----- Session status ----- */
+  app.get('/api/access-status', (req, res) => {
+    const token =
+      req.headers['x-access-token'] ||
+      req.query.token ||
+      '';
+    const result = verifySession(token);
+    if (!result.ok) {
+      return res.status(401).json({ ok: false, error: result.reason });
+    }
+    return res.json({
+      ok: true,
+      expiresAt: new Date(result.session.expiresAt).toISOString(),
+    });
+  });
+
+  /* ----- Protected extraction API ----- */
   app.post('/api/extract', async (req, res) => {
     try {
+      const token =
+        req.headers['x-access-token'] ||
+        req.body?.token ||
+        '';
+
+      const auth = verifySession(token);
+      if (!auth.ok) {
+        return res.status(401).json({
+          ok: false,
+          error: 'Website locked. Join @' + CHANNEL_USERNAME + ' and get your private code from the bot.',
+        });
+      }
+
       const rawUrl = String(req.body?.url || '').trim();
       const validation = validateUrl(rawUrl);
       if (!validation.ok) {
