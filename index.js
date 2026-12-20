@@ -52,12 +52,21 @@ const CHANNEL_URL = process.env.CHANNEL_URL || `https://t.me/${CHANNEL_USERNAME}
 const CHANNEL_ID = process.env.CHANNEL_ID || `@${CHANNEL_USERNAME}`;
 const REQUIRE_JOIN = String(process.env.REQUIRE_JOIN ?? 'true').toLowerCase() !== 'false';
 
+// ---- Channel notifications ----
+const NOTIFY_ON_JOIN =
+  String(process.env.NOTIFY_ON_JOIN ?? 'true').toLowerCase() !== 'false';
+const NOTIFY_ON_VERIFY =
+  String(process.env.NOTIFY_ON_VERIFY ?? 'false').toLowerCase() === 'true';
+
 if (!BOT_TOKEN) {
   console.error('❌ TELEGRAM_BOT_TOKEN is required');
   process.exit(1);
 }
 
 const bot = new Bot(BOT_TOKEN);
+
+let channelChatId = null;
+let botUsername = null;
 
 /* ============================================================
    Style / branding
@@ -106,6 +115,37 @@ You can now paste any website link to extract its code.${BRAND.footer}`,
    Helpers
    ============================================================ */
 
+function escapeHtml(s) {
+  return String(s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function displayNameOf(user) {
+  if (!user) return 'User';
+  const full = [user.first_name, user.last_name].filter(Boolean).join(' ').trim();
+  return full || user.username || `User ${user.id}`;
+}
+
+function isTargetChannel(chat) {
+  if (!chat) return false;
+  if (channelChatId && chat.id === channelChatId) return true;
+  if (
+    chat.username &&
+    CHANNEL_USERNAME &&
+    chat.username.toLowerCase() === CHANNEL_USERNAME.toLowerCase()
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function buildUseBotKeyboard() {
+  if (!botUsername) return undefined;
+  return new InlineKeyboard().url('🚀 Use Bot', `https://t.me/${botUsername}`);
+}
+
 const joinCache = new Map();
 const JOIN_CACHE_TTL = 60 * 1000;
 
@@ -129,7 +169,6 @@ async function checkMembership(ctx) {
     const desc = String(err?.description || err?.message || '').toLowerCase();
     console.warn(`⚠️ getChatMember failed (${CHANNEL_ID}): ${desc}`);
 
-    // Bot lacks admin rights / channel misconfigured → fail open so bot still works
     if (
       desc.includes('chat_admin_required') ||
       desc.includes('chat not found') ||
@@ -138,13 +177,11 @@ async function checkMembership(ctx) {
       return { ok: true };
     }
 
-    // User genuinely not found in channel → fail closed
     if (desc.includes('member not found') || desc.includes('user not found')) {
       joinCache.set(userId, { ok: false, ts: Date.now() });
       return { ok: false };
     }
 
-    // Any other error (network etc.) → fail open to avoid blocking everyone
     return { ok: true };
   }
 }
@@ -193,11 +230,81 @@ async function sendFile(ctx, buffer, filename, caption) {
   });
 }
 
-function escapeHtml(s) {
-  return String(s || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
+/* ============================================================
+   Channel notifications
+   ============================================================ */
+
+async function postJoinNotification(api, user) {
+  if (!NOTIFY_ON_JOIN) return;
+  if (!user || user.is_bot) return;
+
+  const name = displayNameOf(user);
+  const usernameLine = user.username ? `\n🔗 @${user.username}` : '';
+
+  let memberCount = null;
+  try {
+    memberCount = await api.getChatMemberCount(channelChatId ?? CHANNEL_ID);
+  } catch {
+    /* ignore */
+  }
+
+  const countLine = memberCount
+    ? `\n\n📢 Channel now has <b>${memberCount.toLocaleString()}</b> member${
+        memberCount === 1 ? '' : 's'
+      }.`
+    : '';
+
+  const text =
+    `🎉 <b>New member joined</b>\n\n` +
+    `👤 <b>${escapeHtml(name)}</b>${usernameLine}` +
+    countLine +
+    `\n\n📢 <b>@${CHANNEL_USERNAME}</b>`;
+
+  try {
+    await api.sendMessage(channelChatId ?? CHANNEL_ID, text, {
+      parse_mode: 'HTML',
+      disable_web_page_preview: true,
+      reply_markup: buildUseBotKeyboard(),
+    });
+  } catch (err) {
+    console.warn(
+      '⚠️ Failed to send join notification:',
+      err?.description || err?.message || err
+    );
+  }
+}
+
+const verifyNotified = new Set();
+
+async function postVerifyNotification(api, user) {
+  if (!NOTIFY_ON_VERIFY) return;
+  if (!user || user.is_bot) return;
+
+  const uid = user.id;
+  if (verifyNotified.has(uid)) return;
+  verifyNotified.add(uid);
+  if (verifyNotified.size > 5000) verifyNotified.clear();
+
+  const name = displayNameOf(user);
+  const usernameLine = user.username ? `\n🔗 @${user.username}` : '';
+
+  const text =
+    `🚀 <b>User unlocked the bot</b>\n\n` +
+    `👤 <b>${escapeHtml(name)}</b>${usernameLine}` +
+    `\n\n📢 <b>@${CHANNEL_USERNAME}</b>`;
+
+  try {
+    await api.sendMessage(channelChatId ?? CHANNEL_ID, text, {
+      parse_mode: 'HTML',
+      disable_web_page_preview: true,
+      reply_markup: buildUseBotKeyboard(),
+    });
+  } catch (err) {
+    console.warn(
+      '⚠️ Failed to send verify notification:',
+      err?.description || err?.message || err
+    );
+  }
 }
 
 /* ============================================================
@@ -205,7 +312,6 @@ function escapeHtml(s) {
    ============================================================ */
 
 bot.use(async (ctx, next) => {
-  // Never block callbacks (verify button) or non-private chats
   if (ctx.callbackQuery) return next();
   if (ctx.chat?.type !== 'private') return next();
   if (!REQUIRE_JOIN) return next();
@@ -213,13 +319,37 @@ bot.use(async (ctx, next) => {
   const userId = ctx.from?.id;
   if (!userId) return next();
 
-  // Whitelisted users bypass the gate
   if (ALLOWED_USERS && ALLOWED_USERS.has(userId)) return next();
 
   const { ok } = await checkMembership(ctx);
   if (ok) return next();
 
   await sendJoinGate(ctx);
+});
+
+/* ============================================================
+   Channel join listener (chat_member update)
+   ============================================================ */
+
+bot.on('chat_member', async (ctx) => {
+  const cm = ctx.update.chat_member;
+  if (!cm) return;
+  if (!isTargetChannel(cm.chat)) return;
+
+  const oldStatus = cm.old_chat_member?.status;
+  const newStatus = cm.new_chat_member?.status;
+  const user = cm.new_chat_member?.user;
+
+  if (!user) return;
+  if (user.is_bot) return;
+
+  const joined =
+    newStatus === 'member' &&
+    (oldStatus === 'left' || oldStatus === 'kicked');
+
+  if (!joined) return;
+
+  await postJoinNotification(ctx.api, user);
 });
 
 /* ============================================================
@@ -240,6 +370,7 @@ bot.callbackQuery('verify_join', async (ctx) => {
         disable_web_page_preview: true,
       })
       .catch(() => {});
+    if (userId) await postVerifyNotification(ctx.api, ctx.from);
   } else {
     await ctx.answerCallbackQuery({
       text: `❌ You haven't joined @${CHANNEL_USERNAME} yet. Please join first.`,
@@ -345,7 +476,9 @@ async function handleUrl(ctx, urlStr) {
       await editOrReply(
         ctx,
         statusMsg,
-        `📄 <b>Fetched non-HTML content</b>\n\n▫️ Type: <code>${escapeHtml(page.contentType || 'unknown')}</code>\n▫️ Size: <code>${formatBytes(page.sizeBytes)}</code>`
+        `📄 <b>Fetched non-HTML content</b>\n\n▫️ Type: <code>${escapeHtml(
+          page.contentType || 'unknown'
+        )}</code>\n▫️ Size: <code>${formatBytes(page.sizeBytes)}</code>`
       );
 
       const ext = guessExtension(page.contentType);
@@ -413,7 +546,9 @@ async function handleUrl(ctx, urlStr) {
       if (combined.length <= 3800) {
         try {
           await ctx.reply(
-            `<b>🧩 Code blocks (${extracted.codeBlocks.length})</b>\n\n<pre>${escapeHtml(combined)}</pre>`,
+            `<b>🧩 Code blocks (${extracted.codeBlocks.length})</b>\n\n<pre>${escapeHtml(
+              combined
+            )}</pre>`,
             { parse_mode: 'HTML' }
           );
         } catch {
@@ -438,7 +573,9 @@ async function handleUrl(ctx, urlStr) {
           .slice(0, 10)
           .forEach((l) => lines2.push(`• <code>${escapeHtml(l)}</code>`));
         if (extracted.linkedStyles.length > 10) {
-          lines2.push(`<i>... and ${extracted.linkedStyles.length - 10} more</i>`);
+          lines2.push(
+            `<i>... and ${extracted.linkedStyles.length - 10} more</i>`
+          );
         }
       }
       if (extracted.linkedScripts.length) {
@@ -448,7 +585,9 @@ async function handleUrl(ctx, urlStr) {
           .slice(0, 10)
           .forEach((l) => lines2.push(`• <code>${escapeHtml(l)}</code>`));
         if (extracted.linkedScripts.length > 10) {
-          lines2.push(`<i>... and ${extracted.linkedScripts.length - 10} more</i>`);
+          lines2.push(
+            `<i>... and ${extracted.linkedScripts.length - 10} more</i>`
+          );
         }
       }
       if (lines2.length) {
@@ -487,6 +626,21 @@ bot.catch((err) => {
    Boot
    ============================================================ */
 
+async function resolveChannel() {
+  botUsername = bot.botInfo?.username || null;
+  try {
+    const chat = await bot.api.getChat(CHANNEL_ID);
+    channelChatId = chat.id;
+    console.log(`📢 Channel resolved: ${CHANNEL_ID} → ${chat.id}`);
+  } catch (err) {
+    console.warn(
+      `⚠️ Could not resolve channel ${CHANNEL_ID}: ${
+        err?.description || err?.message || err
+      }`
+    );
+  }
+}
+
 async function main() {
   if (USE_WEBHOOK) {
     const app = express();
@@ -502,14 +656,20 @@ async function main() {
     app.use('/webhook', webhookCallback(bot, 'express'));
 
     await bot.init();
+    await resolveChannel();
     await bot.api.setMyCommands([]).catch(() => {});
     await bot.api.setWebhook(WEBHOOK_URL, {
       drop_pending_updates: true,
-      allowed_updates: ['message', 'callback_query'],
+      allowed_updates: ['message', 'callback_query', 'chat_member'],
     });
     console.log(`📡 Webhook set: ${WEBHOOK_URL}`);
     console.log(
       `🔒 Force-join: ${REQUIRE_JOIN ? 'ON' : 'OFF'} → ${CHANNEL_ID}`
+    );
+    console.log(
+      `📣 Join notifications: ${NOTIFY_ON_JOIN ? 'ON' : 'OFF'}, Verify notifications: ${
+        NOTIFY_ON_VERIFY ? 'ON' : 'OFF'
+      }`
     );
 
     app.listen(PORT, () => {
@@ -517,11 +677,13 @@ async function main() {
     });
   } else {
     console.log('🤖 Starting bot in polling mode...');
+    await bot.init().catch(() => {});
+    await resolveChannel();
     await bot.api.setMyCommands([]).catch(() => {});
     await bot.api.deleteWebhook({ drop_pending_updates: true });
     await bot.start({
       drop_pending_updates: true,
-      allowed_updates: ['message', 'callback_query'],
+      allowed_updates: ['message', 'callback_query', 'chat_member'],
     });
   }
 }
