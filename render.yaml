@@ -21,7 +21,11 @@ services:
       - key: OWNER_WHATSAPP
         value: "07076059940"
       - key: OWNER_WHATSAPP_MESSAGE
-        value: "Hello Xitexe 👋 I need help with the Code Extractor bot."
+        value: "Hello Xitexe 👋 I need help with the FETCH bot."
+      - key: BOT_BRAND_NAME
+        value: "FETCH v2.0"
+      - key: BOT_BRAND_OWNER
+        value: "ayocodes"
       - key: ALLOWED_USERS
         sync: false
       - key: MAX_HTML_MB
