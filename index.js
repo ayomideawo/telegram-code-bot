@@ -37,10 +37,6 @@ import {
   getAccessStats,
 } from './accessStore.js';
 
-/* ============================================================
-   Beautify helpers (CommonJS default import fix)
-   ============================================================ */
-
 const beautifyJs = beautify.js;
 const beautifyCss = beautify.css;
 const beautifyHtml = beautify.html;
@@ -76,12 +72,15 @@ const REQUIRE_JOIN = String(process.env.REQUIRE_JOIN ?? 'true').toLowerCase() !=
 const NOTIFY_ON_JOIN = String(process.env.NOTIFY_ON_JOIN ?? 'true').toLowerCase() !== 'false';
 const NOTIFY_ON_VERIFY = String(process.env.NOTIFY_ON_VERIFY ?? 'false').toLowerCase() === 'true';
 
+const ENV_BOT_USERNAME = (process.env.BOT_USERNAME || '').replace(/^@/, '');
+
 function normalizeWhatsAppNumber(raw) {
   let digits = String(raw || '').replace(/\D/g, '');
   if (!digits) return '';
   if (digits.startsWith('0')) digits = '234' + digits.slice(1);
   return digits;
 }
+
 const WA_OWNER_NUMBER = normalizeWhatsAppNumber(process.env.OWNER_WHATSAPP || '07076059940');
 const WA_OWNER_MESSAGE =
   process.env.OWNER_WHATSAPP_MESSAGE || 'Hello Xitexe 👋 I need help with the FETCH bot.';
@@ -101,11 +100,7 @@ initAccessStore();
 
 const bot = new Bot(BOT_TOKEN);
 let channelChatId = null;
-let botUsername = null;
-
-/* ============================================================
-   3D GIF asset
-   ============================================================ */
+let botUsername = ENV_BOT_USERNAME || null;
 
 let ANIMATION_3D = null;
 try {
@@ -149,24 +144,23 @@ Paste any website link and I'll return:
 function webAppOrUrlButton(kb, label, url) {
   if (!url) return kb;
   if (url.startsWith('https://') && typeof kb.webApp === 'function') {
-    try { return kb.webApp(label, url); } catch { /* ignore */ }
+    try {
+      return kb.webApp(label, url);
+    } catch {
+      // fall through
+    }
   }
   return kb.url(label, url);
-}
-
-function addWebsiteButtons(kb) {
-  kb.row().text('🔑 Get Website Code', 'get_web_code');
-  if (PUBLIC_URL && PUBLIC_URL.startsWith('https://')) {
-    webAppOrUrlButton(kb, '🧊 Open 3D Website', PUBLIC_URL);
-  }
-  return kb;
 }
 
 function buildStartKeyboard() {
   const kb = new InlineKeyboard();
   kb.url(`📢 @${CHANNEL_USERNAME}`, CHANNEL_URL);
   if (WA_OWNER_URL) kb.url('💬 WhatsApp Owner', WA_OWNER_URL);
-  addWebsiteButtons(kb);
+  kb.row().text('🔑 Get Website Code', 'get_web_code');
+  if (PUBLIC_URL && PUBLIC_URL.startsWith('https://')) {
+    webAppOrUrlButton(kb, '🧊 Open 3D Website', PUBLIC_URL);
+  }
   return kb;
 }
 
@@ -199,10 +193,13 @@ function buildContactKeyboard() {
 }
 
 function buildUseBotKeyboard() {
-  if (!botUsername) return undefined;
   const kb = new InlineKeyboard();
-  kb.url('🔑 Get Private Code', `https://t.me/${botUsername}?start=getcode`);
-  kb.url('🚀 Use Bot', `https://t.me/${botUsername}`);
+  if (botUsername) {
+    kb.url('🔑 Get Private Code', `https://t.me/${botUsername}?start=getcode`);
+    kb.url('🚀 Use Bot', `https://t.me/${botUsername}`);
+  } else {
+    kb.url(`📢 @${CHANNEL_USERNAME}`, CHANNEL_URL);
+  }
   return kb;
 }
 
@@ -223,7 +220,13 @@ function displayNameOf(user) {
 function isTargetChannel(chat) {
   if (!chat) return false;
   if (channelChatId && chat.id === channelChatId) return true;
-  if (chat.username && CHANNEL_USERNAME && chat.username.toLowerCase() === CHANNEL_USERNAME.toLowerCase()) return true;
+  if (
+    chat.username &&
+    CHANNEL_USERNAME &&
+    chat.username.toLowerCase() === CHANNEL_USERNAME.toLowerCase()
+  ) {
+    return true;
+  }
   return false;
 }
 
@@ -246,7 +249,11 @@ async function checkMembership(ctx) {
   } catch (err) {
     const desc = String(err?.description || err?.message || '').toLowerCase();
     console.warn(`⚠️ getChatMember failed (${CHANNEL_ID}): ${desc}`);
-    if (desc.includes('chat_admin_required') || desc.includes('chat not found') || desc.includes('not enough rights')) {
+    if (
+      desc.includes('chat_admin_required') ||
+      desc.includes('chat not found') ||
+      desc.includes('not enough rights')
+    ) {
       return { ok: true };
     }
     if (desc.includes('member not found') || desc.includes('user not found')) {
@@ -267,6 +274,7 @@ async function sendJoinGate(ctx) {
 
 const rateLimits = new Map();
 const RATE_LIMIT_MS = 8000;
+
 function getRateLimitRemaining(userId) {
   const now = Date.now();
   const last = rateLimits.get(userId) || 0;
@@ -281,7 +289,11 @@ async function editOrReply(ctx, statusMsg, text, opts = {}) {
   try {
     await ctx.api.editMessageText(ctx.chat.id, statusMsg.message_id, text, base);
   } catch {
-    try { await ctx.reply(text, base); } catch { await ctx.reply(text.replace(/<[^>]+>/g, '')); }
+    try {
+      await ctx.reply(text, base);
+    } catch {
+      await ctx.reply(text.replace(/<[^>]+>/g, ''));
+    }
   }
 }
 
@@ -296,16 +308,31 @@ async function sendFile(ctx, buffer, filename, caption) {
    ============================================================ */
 
 function safeBeautifyJs(code) {
-  try { return beautifyJs(code, { indent_size: 2, indent_char: ' ' }); }
-  catch { return code; }
+  try {
+    return beautifyJs(code, { indent_size: 2, indent_char: ' ' });
+  } catch {
+    return code;
+  }
 }
+
 function safeBeautifyCss(code) {
-  try { return beautifyCss(code, { indent_size: 2, indent_char: ' ' }); }
-  catch { return code; }
+  try {
+    return beautifyCss(code, { indent_size: 2, indent_char: ' ' });
+  } catch {
+    return code;
+  }
 }
+
 function safeBeautifyHtml(html) {
-  try { return beautifyHtml(html, { indent_size: 2, indent_char: ' ', max_preserve_newlines: 2 }); }
-  catch { return html; }
+  try {
+    return beautifyHtml(html, {
+      indent_size: 2,
+      indent_char: ' ',
+      max_preserve_newlines: 2,
+    });
+  } catch {
+    return html;
+  }
 }
 
 /* ============================================================
@@ -314,7 +341,7 @@ function safeBeautifyHtml(html) {
 
 async function sendPrivateWebsiteCode(ctx) {
   const user = ctx.from;
-  const { code, created } = getOrCreateUserCode(user);
+  const { code } = getOrCreateUserCode(user);
 
   const lines = [
     `🔑 <b>Your Private Website Code</b>`,
@@ -324,10 +351,9 @@ async function sendPrivateWebsiteCode(ctx) {
     `Use this code on the website to unlock the 3D Scanner:`,
     `<a href="${PUBLIC_URL}">${escapeHtml(PUBLIC_URL)}</a>`,
     '',
-    `▫️ This code is private to your Telegram account.`,
-    `▫️ Do not share it publicly.`,
-    `▫️ Valid while you stay in @${CHANNEL_USERNAME}.`,
-    created ? `\n🆕 Code generated just now.` : `\n♻️ Your existing private code.`,
+    `▫️ Private to your Telegram account`,
+    `▫️ Do not share publicly`,
+    `▫️ Requires staying in @${CHANNEL_USERNAME}`,
     FOOTER,
   ];
 
@@ -357,10 +383,16 @@ async function postJoinNotification(api, user) {
   const usernameLine = user.username ? `\n🔗 @${user.username}` : '';
 
   let memberCount = null;
-  try { memberCount = await api.getChatMemberCount(channelChatId ?? CHANNEL_ID); } catch {}
+  try {
+    memberCount = await api.getChatMemberCount(channelChatId ?? CHANNEL_ID);
+  } catch {
+    // ignore
+  }
 
   const countLine = memberCount
-    ? `\n\n📢 Channel now has <b>${memberCount.toLocaleString()}</b> member${memberCount === 1 ? '' : 's'}.`
+    ? `\n\n📢 Channel now has <b>${memberCount.toLocaleString()}</b> member${
+        memberCount === 1 ? '' : 's'
+      }.`
     : '';
 
   const text =
@@ -378,11 +410,15 @@ async function postJoinNotification(api, user) {
       reply_markup: buildUseBotKeyboard(),
     });
   } catch (err) {
-    console.warn('⚠️ Failed to send join notification:', err?.description || err?.message || err);
+    console.warn(
+      '⚠️ Failed to send join notification:',
+      err?.description || err?.message || err
+    );
   }
 }
 
 const verifyNotified = new Set();
+
 async function postVerifyNotification(api, user) {
   if (!NOTIFY_ON_VERIFY) return;
   if (!user || user.is_bot) return;
@@ -393,7 +429,10 @@ async function postVerifyNotification(api, user) {
 
   const name = displayNameOf(user);
   const usernameLine = user.username ? `\n🔗 @${user.username}` : '';
-  const text = `🚀 <b>User unlocked the bot</b>\n\n👤 <b>${escapeHtml(name)}</b>${usernameLine}\n\n📢 <b>@${CHANNEL_USERNAME}</b>`;
+  const text =
+    `🚀 <b>User unlocked the bot</b>\n\n` +
+    `👤 <b>${escapeHtml(name)}</b>${usernameLine}` +
+    `\n\n📢 <b>@${CHANNEL_USERNAME}</b>`;
 
   try {
     await api.sendMessage(channelChatId ?? CHANNEL_ID, text, {
@@ -402,7 +441,10 @@ async function postVerifyNotification(api, user) {
       reply_markup: buildUseBotKeyboard(),
     });
   } catch (err) {
-    console.warn('⚠️ Failed to send verify notification:', err?.description || err?.message || err);
+    console.warn(
+      '⚠️ Failed to send verify notification:',
+      err?.description || err?.message || err
+    );
   }
 }
 
@@ -438,44 +480,41 @@ bot.on('chat_member', async (ctx) => {
   const user = cm.new_chat_member?.user;
   if (!user || user.is_bot) return;
 
-  const joined = newStatus === 'member' && (oldStatus === 'left' || oldStatus === 'kicked');
+  const joined =
+    newStatus === 'member' && (oldStatus === 'left' || oldStatus === 'kicked');
   if (!joined) return;
 
   joinCache.delete(user.id);
 
   await postJoinNotification(ctx.api, user);
 
-  // If the user has already started the bot, DM their private code automatically
-  if (botUsername) {
-    const userStartedBot = Object.keys(joinCache).length >= 0; // always attempt
-    if (userStartedBot) {
-      try {
-        const { code } = getOrCreateUserCode(user);
-        const dmText =
-          `🎉 <b>Welcome to @${CHANNEL_USERNAME}!</b>\n\n` +
-          `🔑 <b>Your Private Website Code</b>\n<code>${code}</code>\n\n` +
-          `Use this code on the website to unlock the 3D Scanner:\n` +
-          `<a href="${PUBLIC_URL}">${escapeHtml(PUBLIC_URL)}</a>\n\n` +
-          `_Private to your account · do not share._` +
-          FOOTER;
-        const kb = new InlineKeyboard();
-        if (PUBLIC_URL.startsWith('https://')) {
-          webAppOrUrlButton(kb, '🧊 Open Website & Unlock', PUBLIC_URL);
-        }
-        await ctx.api.sendMessage(user.id, dmText, {
-          parse_mode: 'HTML',
-          disable_web_page_preview: true,
-          reply_markup: kb,
-        });
-      } catch (_) {
-        // Telegram forbids bots from DMing users who never started the bot. That's expected.
-      }
+  try {
+    const { code } = getOrCreateUserCode(user);
+    const dmText =
+      `🎉 <b>Welcome to @${CHANNEL_USERNAME}!</b>\n\n` +
+      `🔑 <b>Your Private Website Code</b>\n<code>${code}</code>\n\n` +
+      `Use this code on the website to unlock the 3D Scanner:\n` +
+      `<a href="${PUBLIC_URL}">${escapeHtml(PUBLIC_URL)}</a>\n\n` +
+      `_Private to your account · do not share._` +
+      FOOTER;
+
+    const kb = new InlineKeyboard();
+    if (PUBLIC_URL.startsWith('https://')) {
+      webAppOrUrlButton(kb, '🧊 Open Website & Unlock', PUBLIC_URL);
     }
+
+    await ctx.api.sendMessage(user.id, dmText, {
+      parse_mode: 'HTML',
+      disable_web_page_preview: true,
+      reply_markup: kb,
+    });
+  } catch {
+    // Telegram forbids bots from DMing users who never started the bot.
   }
 });
 
 /* ============================================================
-   Verify button
+   Callback buttons
    ============================================================ */
 
 bot.callbackQuery('verify_join', async (ctx) => {
@@ -484,13 +523,18 @@ bot.callbackQuery('verify_join', async (ctx) => {
 
   const { ok } = await checkMembership(ctx);
   if (ok) {
-    await ctx.answerCallbackQuery({ text: '✅ Verified! Sending your private code…', show_alert: false });
+    await ctx.answerCallbackQuery({
+      text: '✅ Verified! Sending your private code…',
+      show_alert: false,
+    });
 
-    await ctx.editMessageText(TEXTS.verified, {
-      parse_mode: 'HTML',
-      disable_web_page_preview: true,
-      reply_markup: buildVerifiedKeyboard(),
-    }).catch(() => {});
+    await ctx
+      .editMessageText(TEXTS.verified, {
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+        reply_markup: buildVerifiedKeyboard(),
+      })
+      .catch(() => {});
 
     await sendPrivateWebsiteCode(ctx);
     if (userId) await postVerifyNotification(ctx.api, ctx.from);
@@ -501,10 +545,6 @@ bot.callbackQuery('verify_join', async (ctx) => {
     });
   }
 });
-
-/* ============================================================
-   Get Website Code button
-   ============================================================ */
 
 bot.callbackQuery('get_web_code', async (ctx) => {
   await ctx.answerCallbackQuery({ text: '🔑 Sending your private code…' });
@@ -525,7 +565,6 @@ bot.callbackQuery('get_web_code', async (ctx) => {
 bot.command('start', async (ctx) => {
   const payload = String(ctx.match || '').trim().toLowerCase();
 
-  // Deep link: https://t.me/BOT?start=getcode
   if (payload === 'getcode') {
     const { ok } = await checkMembership(ctx);
     if (!ok) {
@@ -545,7 +584,10 @@ bot.command('start', async (ctx) => {
       });
       return;
     } catch (err) {
-      console.warn('⚠️ 3D animation send failed, falling back to text:', err?.message || err);
+      console.warn(
+        '⚠️ 3D animation send failed, falling back to text:',
+        err?.message || err
+      );
     }
   }
 
@@ -586,7 +628,7 @@ bot.on('message:text', async (ctx) => {
 });
 
 /* ============================================================
-   FETCH pipeline (website-style report)
+   FETCH pipeline
    ============================================================ */
 
 async function handleUrl(ctx, urlStr) {
@@ -600,7 +642,9 @@ async function handleUrl(ctx, urlStr) {
     return;
   }
 
-  const statusMsg = await ctx.reply('🛰️ <b>Connecting…</b>', { parse_mode: 'HTML' });
+  const statusMsg = await ctx.reply('🛰️ <b>Connecting…</b>', {
+    parse_mode: 'HTML',
+  });
 
   try {
     const validation = validateUrl(urlStr);
@@ -613,7 +657,10 @@ async function handleUrl(ctx, urlStr) {
 
     await editOrReply(ctx, statusMsg, '📡 <b>Fetching page…</b>');
 
-    const page = await fetchPage(urlStr, { timeoutMs: TIMEOUT_MS, maxBytes: MAX_BYTES });
+    const page = await fetchPage(urlStr, {
+      timeoutMs: TIMEOUT_MS,
+      maxBytes: MAX_BYTES,
+    });
 
     if (!page.ok) {
       await editOrReply(
@@ -650,7 +697,9 @@ async function handleUrl(ctx, urlStr) {
       await editOrReply(
         ctx,
         statusMsg,
-        `📄 <b>Non-HTML content</b>\n\n▫️ Type: <code>${escapeHtml(page.contentType || 'unknown')}</code>\n▫️ Size: <code>${formatBytes(page.sizeBytes)}</code>`,
+        `📄 <b>Non-HTML content</b>\n\n▫️ Type: <code>${escapeHtml(
+          page.contentType || 'unknown'
+        )}</code>\n▫️ Size: <code>${formatBytes(page.sizeBytes)}</code>`,
         { reply_markup: buildContactKeyboard() }
       );
 
@@ -688,12 +737,22 @@ async function handleUrl(ctx, urlStr) {
     reportLines.push('');
 
     reportLines.push(`📋 <b>Page info</b>`);
-    reportLines.push(`▫️ Title: ${info.title ? escapeHtml(info.title.slice(0, 80)) : '<i>not set</i>'}`);
+    reportLines.push(
+      `▫️ Title: ${info.title ? escapeHtml(info.title.slice(0, 80)) : '<i>not set</i>'}`
+    );
     if (info.description) {
-      reportLines.push(`▫️ Description: ${escapeHtml(info.description.slice(0, 120))}`);
+      reportLines.push(
+        `▫️ Description: ${escapeHtml(info.description.slice(0, 120))}`
+      );
     }
-    if (info.language) reportLines.push(`▫️ Language: <code>${escapeHtml(info.language)}</code>`);
-    if (info.generator) reportLines.push(`▫️ Generator: <code>${escapeHtml(info.generator.slice(0, 60))}</code>`);
+    if (info.language) {
+      reportLines.push(`▫️ Language: <code>${escapeHtml(info.language)}</code>`);
+    }
+    if (info.generator) {
+      reportLines.push(
+        `▫️ Generator: <code>${escapeHtml(info.generator.slice(0, 60))}</code>`
+      );
+    }
     reportLines.push(
       `▫️ Framework: ${
         info.frameworks.length
@@ -713,10 +772,18 @@ async function handleUrl(ctx, urlStr) {
         minifiedCount ? ` (<code>${minifiedCount}</code> minified)` : ''
       }`
     );
-    reportLines.push(`▫️ Inline styles: <code>${rawExtracted.inlineStyles.length}</code>`);
-    reportLines.push(`▫️ Code blocks: <code>${rawExtracted.codeBlocks.length}</code>`);
-    reportLines.push(`▫️ Linked JS: <code>${rawExtracted.linkedScripts.length}</code>`);
-    reportLines.push(`▫️ Linked CSS: <code>${rawExtracted.linkedStyles.length}</code>`);
+    reportLines.push(
+      `▫️ Inline styles: <code>${rawExtracted.inlineStyles.length}</code>`
+    );
+    reportLines.push(
+      `▫️ Code blocks: <code>${rawExtracted.codeBlocks.length}</code>`
+    );
+    reportLines.push(
+      `▫️ Linked JS: <code>${rawExtracted.linkedScripts.length}</code>`
+    );
+    reportLines.push(
+      `▫️ Linked CSS: <code>${rawExtracted.linkedStyles.length}</code>`
+    );
     reportLines.push(`▫️ URLs found: <code>${allUrls.length}</code>`);
     reportLines.push('');
 
@@ -725,7 +792,9 @@ async function handleUrl(ctx, urlStr) {
     reportLines.push(`▫️ Hex escapes: <code>${obf.hexCount}</code>`);
     reportLines.push(`▫️ Unicode escapes: <code>${obf.unicodeCount}</code>`);
     reportLines.push(`▫️ <code>eval()</code> calls: <code>${obf.evalCount}</code>`);
-    reportLines.push(`▫️ <code>debugger</code> stmts: <code>${obf.debuggerCount}</code>`);
+    reportLines.push(
+      `▫️ <code>debugger</code> stmts: <code>${obf.debuggerCount}</code>`
+    );
     reportLines.push(
       `▫️ <code>_0x</code> obfuscator: ${
         obf.hasObfuscatorIo ? '⚠️ <b>detected</b>' : '<i>none</i>'
@@ -739,17 +808,27 @@ async function handleUrl(ctx, urlStr) {
     reportLines.push('');
 
     reportLines.push(`📎 <b>Files attached below</b>`);
-    reportLines.push(`▫️ <code>${filenameFromUrl(page.finalUrl, 'html', 'beautified')}</code>`);
+    reportLines.push(
+      `▫️ <code>${filenameFromUrl(page.finalUrl, 'html', 'beautified')}</code>`
+    );
     if (beautifiedScripts.length) {
-      reportLines.push(`▫️ <code>${filenameFromUrl(page.finalUrl, 'js', 'scripts')}</code>`);
+      reportLines.push(
+        `▫️ <code>${filenameFromUrl(page.finalUrl, 'js', 'scripts')}</code>`
+      );
     }
     if (beautifiedStyles.length) {
-      reportLines.push(`▫️ <code>${filenameFromUrl(page.finalUrl, 'css', 'styles')}</code>`);
+      reportLines.push(
+        `▫️ <code>${filenameFromUrl(page.finalUrl, 'css', 'styles')}</code>`
+      );
     }
     if (rawExtracted.codeBlocks.length) {
-      reportLines.push(`▫️ <code>${filenameFromUrl(page.finalUrl, 'txt', 'code-blocks')}</code>`);
+      reportLines.push(
+        `▫️ <code>${filenameFromUrl(page.finalUrl, 'txt', 'code-blocks')}</code>`
+      );
     }
-    reportLines.push(`▫️ <code>${filenameFromUrl(page.finalUrl, 'txt', 'urls')}</code>`);
+    reportLines.push(
+      `▫️ <code>${filenameFromUrl(page.finalUrl, 'txt', 'urls')}</code>`
+    );
 
     reportLines.push(FOOTER);
 
@@ -758,7 +837,9 @@ async function handleUrl(ctx, urlStr) {
       report = report.slice(0, 3850) + '\n…' + FOOTER;
     }
 
-    await editOrReply(ctx, statusMsg, report, { reply_markup: buildContactKeyboard() });
+    await editOrReply(ctx, statusMsg, report, {
+      reply_markup: buildContactKeyboard(),
+    });
 
     await sendFile(
       ctx,
@@ -769,19 +850,25 @@ async function handleUrl(ctx, urlStr) {
 
     if (beautifiedScripts.length) {
       const combined = beautifiedScripts
-        .map((s, i) => `/* ============= Script #${i + 1} ============= */\n\n${s}`)
+        .map(
+          (s, i) => `/* ============= Script #${i + 1} ============= */\n\n${s}`
+        )
         .join('\n\n');
       await sendFile(
         ctx,
         Buffer.from(combined, 'utf8'),
         filenameFromUrl(page.finalUrl, 'js', 'scripts'),
-        `📜 ${beautifiedScripts.length} script(s) — beautified${minifiedCount ? ` · ${minifiedCount} deobfuscated` : ''}`
+        `📜 ${beautifiedScripts.length} script(s) — beautified${
+          minifiedCount ? ` · ${minifiedCount} deobfuscated` : ''
+        }`
       );
     }
 
     if (beautifiedStyles.length) {
       const combined = beautifiedStyles
-        .map((s, i) => `/* ============= Style #${i + 1} ============= */\n\n${s}`)
+        .map(
+          (s, i) => `/* ============= Style #${i + 1} ============= */\n\n${s}`
+        )
         .join('\n\n');
       await sendFile(
         ctx,
@@ -796,7 +883,9 @@ async function handleUrl(ctx, urlStr) {
       if (combined.length <= 3800) {
         try {
           await ctx.reply(
-            `<b>🧩 Code blocks (${rawExtracted.codeBlocks.length})</b>\n\n<pre>${escapeHtml(combined)}</pre>`,
+            `<b>🧩 Code blocks (${rawExtracted.codeBlocks.length})</b>\n\n<pre>${escapeHtml(
+              combined
+            )}</pre>`,
             { parse_mode: 'HTML', reply_markup: buildContactKeyboard() }
           );
         } catch {
@@ -818,7 +907,9 @@ async function handleUrl(ctx, urlStr) {
         ctx,
         Buffer.from(urlList, 'utf8'),
         filenameFromUrl(page.finalUrl, 'txt', 'urls'),
-        `🔗 ${allUrls.length} URL(s) found${allUrls.length > 500 ? ' (first 500)' : ''}`
+        `🔗 ${allUrls.length} URL(s) found${
+          allUrls.length > 500 ? ' (first 500)' : ''
+        }`
       );
     }
   } catch (err) {
@@ -838,20 +929,29 @@ async function handleUrl(ctx, urlStr) {
 
 bot.catch((err) => {
   console.error(`Error handling update ${err.ctx?.update?.update_id}:`);
-  if (err.error instanceof GrammyError) console.error('GrammyError:', err.error.description);
-  else if (err.error instanceof HttpError) console.error('HttpError:', err.error);
-  else console.error('Unknown error:', err.error);
+  if (err.error instanceof GrammyError) {
+    console.error('GrammyError:', err.error.description);
+  } else if (err.error instanceof HttpError) {
+    console.error('HttpError:', err.error);
+  } else {
+    console.error('Unknown error:', err.error);
+  }
 });
 
 async function resolveChannel() {
-  botUsername = bot.botInfo?.username || null;
+  botUsername = bot.botInfo?.username || ENV_BOT_USERNAME || null;
   try {
     const chat = await bot.api.getChat(CHANNEL_ID);
     channelChatId = chat.id;
     console.log(`📢 Channel resolved: ${CHANNEL_ID} → ${chat.id}`);
   } catch (err) {
-    console.warn(`⚠️ Could not resolve channel ${CHANNEL_ID}: ${err?.description || err?.message || err}`);
+    console.warn(
+      `⚠️ Could not resolve channel ${CHANNEL_ID}: ${
+        err?.description || err?.message || err
+      }`
+    );
   }
+  console.log(`🤖 Bot username resolved: ${botUsername || 'UNKNOWN'}`);
 }
 
 /* ============================================================
@@ -885,12 +985,27 @@ function createWebApp() {
     return res.send(ANIMATION_3D);
   });
 
+  /* ----- Dynamic config for the website ----- */
+  app.get('/api/config', (_req, res) => {
+    res.json({
+      ok: true,
+      botUsername: botUsername || ENV_BOT_USERNAME || null,
+      channelUsername: CHANNEL_USERNAME,
+      channelUrl: CHANNEL_URL,
+      publicUrl: PUBLIC_URL,
+      requireJoin: REQUIRE_JOIN,
+      brandName: BRAND_NAME,
+      brandOwner: BRAND_OWNER,
+    });
+  });
+
   app.get('/health', (_req, res) =>
     res.json({
       ok: true,
       brand: BRAND_NAME,
       animation3d: Boolean(ANIMATION_3D),
       channel: CHANNEL_USERNAME,
+      botUsername,
       websiteGate: REQUIRE_JOIN,
       access: getAccessStats(),
       timestamp: new Date().toISOString(),
@@ -899,13 +1014,19 @@ function createWebApp() {
 
   /* ----- Step 1: Verify private code ----- */
   const verifyLimits = new Map();
+
   app.post('/api/verify-code', (req, res) => {
-    const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown';
+    const ip =
+      req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown';
     const now = Date.now();
     const last = verifyLimits.get(ip) || 0;
+
     if (now - last < 1500) {
-      return res.status(429).json({ ok: false, error: 'Too fast — wait a moment.' });
+      return res
+        .status(429)
+        .json({ ok: false, error: 'Too fast — wait a moment.' });
     }
+
     verifyLimits.set(ip, now);
     if (verifyLimits.size > 3000) verifyLimits.clear();
 
@@ -915,11 +1036,15 @@ function createWebApp() {
     if (!result.ok) {
       return res.status(401).json({
         ok: false,
-        error: 'Invalid code. Join the channel and get your private code from the bot.',
+        error:
+          'Invalid code. Join the channel and get your private code from the bot.',
       });
     }
 
-    const session = createSession({ userId: result.userId, code: result.code });
+    const session = createSession({
+      userId: result.userId,
+      code: result.code,
+    });
 
     return res.json({
       ok: true,
@@ -932,14 +1057,13 @@ function createWebApp() {
 
   /* ----- Session status ----- */
   app.get('/api/access-status', (req, res) => {
-    const token =
-      req.headers['x-access-token'] ||
-      req.query.token ||
-      '';
+    const token = req.headers['x-access-token'] || req.query.token || '';
     const result = verifySession(token);
+
     if (!result.ok) {
       return res.status(401).json({ ok: false, error: result.reason });
     }
+
     return res.json({
       ok: true,
       expiresAt: new Date(result.session.expiresAt).toISOString(),
@@ -949,26 +1073,31 @@ function createWebApp() {
   /* ----- Protected extraction API ----- */
   app.post('/api/extract', async (req, res) => {
     try {
-      const token =
-        req.headers['x-access-token'] ||
-        req.body?.token ||
-        '';
-
+      const token = req.headers['x-access-token'] || req.body?.token || '';
       const auth = verifySession(token);
+
       if (!auth.ok) {
         return res.status(401).json({
           ok: false,
-          error: 'Website locked. Join @' + CHANNEL_USERNAME + ' and get your private code from the bot.',
+          error:
+            'Website locked. Join @' +
+            CHANNEL_USERNAME +
+            ' and get your private code from the bot.',
         });
       }
 
       const rawUrl = String(req.body?.url || '').trim();
       const validation = validateUrl(rawUrl);
+
       if (!validation.ok) {
         return res.status(400).json({ ok: false, error: validation.reason });
       }
 
-      const page = await fetchPage(rawUrl, { timeoutMs: TIMEOUT_MS, maxBytes: MAX_BYTES });
+      const page = await fetchPage(rawUrl, {
+        timeoutMs: TIMEOUT_MS,
+        maxBytes: MAX_BYTES,
+      });
+
       if (!page.ok) {
         return res.status(502).json({
           ok: false,
@@ -989,7 +1118,14 @@ function createWebApp() {
           status: page.status,
           size: formatBytes(page.sizeBytes),
           info: { title: 'Non-HTML content', frameworks: [] },
-          counts: { inlineScripts: 0, minified: 0, inlineStyles: 0, codeBlocks: 0, linkedScripts: 0, linkedStyles: 0 },
+          counts: {
+            inlineScripts: 0,
+            minified: 0,
+            inlineStyles: 0,
+            codeBlocks: 0,
+            linkedScripts: 0,
+            linkedStyles: 0,
+          },
           obf: { suspicious: false },
           files: { rawText: page.text },
         });
@@ -1004,10 +1140,14 @@ function createWebApp() {
 
       const beautifiedHtml = safeBeautifyHtml(page.text);
       const beautifiedScripts = extracted.inlineScripts
-        .map((s, i) => `/* ===== Script #${i + 1} ===== */\n\n${safeBeautifyJs(s)}`)
+        .map(
+          (s, i) => `/* ===== Script #${i + 1} ===== */\n\n${safeBeautifyJs(s)}`
+        )
         .join('\n\n');
       const beautifiedStyles = extracted.inlineStyles
-        .map((s, i) => `/* ===== Style #${i + 1} ===== */\n\n${safeBeautifyCss(s)}`)
+        .map(
+          (s, i) => `/* ===== Style #${i + 1} ===== */\n\n${safeBeautifyCss(s)}`
+        )
         .join('\n\n');
 
       return res.json({
@@ -1029,7 +1169,9 @@ function createWebApp() {
           beautifiedHtml,
           beautifiedScripts,
           beautifiedStyles,
-          codeBlocks: extracted.codeBlocks.length ? combineCodeBlocks(extracted.codeBlocks) : '',
+          codeBlocks: extracted.codeBlocks.length
+            ? combineCodeBlocks(extracted.codeBlocks)
+            : '',
           urls: allUrls.slice(0, 1000).join('\n'),
         },
       });
@@ -1058,14 +1200,20 @@ async function main() {
       drop_pending_updates: true,
       allowed_updates: ['message', 'callback_query', 'chat_member'],
     });
+
     console.log(`📡 Webhook set: ${WEBHOOK_URL}`);
     console.log(`🧊 3D web UI: ${PUBLIC_URL}`);
     console.log(`🔒 Force-join: ${REQUIRE_JOIN ? 'ON' : 'OFF'} → ${CHANNEL_ID}`);
-    if (WA_OWNER_URL) console.log(`💬 WhatsApp button → wa.me/${WA_OWNER_NUMBER}`);
+    if (WA_OWNER_URL) {
+      console.log(`💬 WhatsApp button → wa.me/${WA_OWNER_NUMBER}`);
+    }
+
     app.listen(PORT, () => console.log(`🚀 Server listening on port ${PORT}`));
   } else {
     const app = createWebApp();
-    app.listen(PORT, () => console.log(`🚀 Web/3D server listening on http://localhost:${PORT}`));
+    app.listen(PORT, () =>
+      console.log(`🚀 Web/3D server listening on http://localhost:${PORT}`)
+    );
 
     console.log('🤖 Starting bot in polling mode...');
     await bot.init().catch(() => {});
