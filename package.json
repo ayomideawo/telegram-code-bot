@@ -9,7 +9,7 @@
     "start": "node index.js"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=18 <21"
   },
   "dependencies": {
     "cheerio": "^1.0.0",
