@@ -1,50 +1,37 @@
-# Telegram Code Extractor Bot
+# FETCH v2.0 Telegram Bot
 
-Send a website URL → get back the site's code.
+Paste any website URL and get its code back:
+- Beautified HTML
+- Deobfuscated JavaScript
+- Cleaned CSS
+- `<pre><code>` blocks
+- Framework detection (React, Next, Vue, Tailwind, WordPress, etc.)
+- Obfuscation analysis (Base64, hex, unicode, eval, `_0x`)
+- Full URL map
+- Channel join gate (`@Xitexee`)
+- Channel join notifications
+- WhatsApp Owner button
 
-A Telegram bot that fetches any webpage and returns:
-- 📄 Full HTML source (`.html`)
-- 📜 Inline JavaScript (`.js`)
-- 🎨 Inline CSS (`.css`)
-- 🧩 `<pre><code>` blocks (`.txt` or text message)
-- 🔗 List of linked CSS/JS files (and optionally downloads them)
+## Environment variables
 
-## Features
+Set these in Render → Environment:
 
-- Works with any `http://` or `https://` URL
-- Auto-detects content type — handles HTML, JSON, XML, plain text
-- Blocks private/internal URLs (SSRF protection)
-- Per-user rate limiting
-- 5 MB response cap, 30 s timeout
-- Friendly error messages
-- Optional user allowlist via `ALLOWED_USERS`
-- Webhook mode for Render free tier, polling for local dev
+- `TELEGRAM_BOT_TOKEN` (required)
+- `CHANNEL_USERNAME=Xitexee`
+- `CHANNEL_URL=https://t.me/Xitexee`
+- `REQUIRE_JOIN=true`
+- `NOTIFY_ON_JOIN=true`
+- `OWNER_WHATSAPP=07076059940`
+- `BOT_BRAND_NAME=FETCH v2.0`
+- `BOT_BRAND_OWNER=ayocodes`
+- `NODE_VERSION=20`
 
-## Commands
+Make sure the bot is an **admin** in `@Xitexee` with permission to post messages.
 
-| Command | What it does |
-|---|---|
-| Send a URL | Full extraction (HTML + inline + code blocks + linked list) |
-| `/html <url>` | Only the HTML source |
-| `/code <url>` | Only the code blocks |
-| `/full <url>` | Also downloads linked CSS/JS (max 10 each) |
-| `/ping` | Health check |
-| `/help` | Show help |
+## Deploy on Render
 
-## Setup
-
-### 1. Create a Telegram bot
-
-1. Open Telegram, message [@BotFather](https://t.me/BotFather)
-2. Send `/newbot` and follow prompts
-3. Copy the token it gives you
-
-### 2. Local run (polling mode)
-
-```bash
-git clone https://github.com/YOUR_USERNAME/telegram-code-bot
-cd telegram-code-bot
-npm install
-cp .env.example .env
-# Edit .env — set TELEGRAM_BOT_TOKEN
-npm start
+1. Connect repo
+2. Build: `npm install`
+3. Start: `npm start`
+4. Add env vars
+5. Deploy
