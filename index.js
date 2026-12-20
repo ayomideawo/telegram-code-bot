@@ -68,7 +68,7 @@ const BRAND_NAME = process.env.BOT_BRAND_NAME || 'FETCH v2.0';
 const BRAND_OWNER = process.env.BOT_BRAND_OWNER || 'ayocodes';
 
 if (!BOT_TOKEN) {
-  console.error('❌ TELEGRAM_BOT_TOKEN is required');
+  console.error('❌ TELEGRAM_BOT_TOKEN is required in environment variables');
   process.exit(1);
 }
 
@@ -471,19 +471,16 @@ async function handleUrl(ctx, urlStr) {
     const info = analyzePage(page.text);
     const allUrls = extractAllUrls(page.text, page.finalUrl);
 
-    // Combine all inline JS for obfuscation analysis
     const joinedJs = rawExtracted.inlineScripts.join('\n\n');
     const obf = analyzeObfuscation(joinedJs);
     const minifiedCount = rawExtracted.inlineScripts.filter(isMinified).length;
 
-    // Beautify
     const beautifiedHtml = safeBeautifyHtml(page.text);
     const beautifiedScripts = rawExtracted.inlineScripts.map(safeBeautifyJs);
     const beautifiedStyles = rawExtracted.inlineStyles.map(safeBeautifyCss);
 
     const rawLines = page.text.split('\n').length;
 
-    /* ----- Build the FETCH report ----- */
     const reportLines = [];
     reportLines.push(`🛰️ <b>${BRAND_NAME} · Report</b>`);
     reportLines.push('');
@@ -558,8 +555,6 @@ async function handleUrl(ctx, urlStr) {
     reportLines.push(FOOTER);
 
     let report = reportLines.join('\n');
-
-    // Telegram message length limit ~4096 — trim if needed
     if (report.length > 3900) {
       report = report.slice(0, 3850) + '\n…' + FOOTER;
     }
@@ -568,7 +563,6 @@ async function handleUrl(ctx, urlStr) {
 
     /* ----- Send files ----- */
 
-    // 1. Beautified HTML
     await sendFile(
       ctx,
       Buffer.from(beautifiedHtml, 'utf8'),
@@ -576,7 +570,6 @@ async function handleUrl(ctx, urlStr) {
       `📄 Beautified HTML — ${formatBytes(Buffer.byteLength(beautifiedHtml))}`
     );
 
-    // 2. Beautified scripts
     if (beautifiedScripts.length) {
       const combined = beautifiedScripts
         .map((s, i) => `/* ============= Script #${i + 1} ============= */\n\n${s}`)
@@ -589,7 +582,6 @@ async function handleUrl(ctx, urlStr) {
       );
     }
 
-    // 3. Beautified styles
     if (beautifiedStyles.length) {
       const combined = beautifiedStyles
         .map((s, i) => `/* ============= Style #${i + 1} ============= */\n\n${s}`)
@@ -602,7 +594,6 @@ async function handleUrl(ctx, urlStr) {
       );
     }
 
-    // 4. Code blocks
     if (rawExtracted.codeBlocks.length) {
       const combined = combineCodeBlocks(rawExtracted.codeBlocks);
       if (combined.length <= 3800) {
@@ -624,7 +615,6 @@ async function handleUrl(ctx, urlStr) {
       }
     }
 
-    // 5. URL map
     if (allUrls.length) {
       const urlList = allUrls.slice(0, 500).join('\n');
       await sendFile(
@@ -668,6 +658,8 @@ async function resolveChannel() {
 }
 
 async function main() {
+  console.log(`🛰️ Starting ${BRAND_NAME} by ${BRAND_OWNER}...`);
+
   if (USE_WEBHOOK) {
     const app = express();
     app.use(express.json({ limit: '1mb' }));
@@ -684,7 +676,6 @@ async function main() {
     });
     console.log(`📡 Webhook set: ${WEBHOOK_URL}`);
     console.log(`🔒 Force-join: ${REQUIRE_JOIN ? 'ON' : 'OFF'} → ${CHANNEL_ID}`);
-    console.log(`🏷️ Brand: ${BRAND_NAME} · by ${BRAND_OWNER}`);
     if (WA_OWNER_URL) console.log(`💬 WhatsApp button → wa.me/${WA_OWNER_NUMBER}`);
     app.listen(PORT, () => console.log(`🚀 Server listening on port ${PORT}`));
   } else {
