@@ -60,8 +60,7 @@ export async function fetchPage(urlStr, { timeoutMs = 30000, maxBytes = 5 * 1024
   try {
     const response = await fetch(urlStr, {
       headers: {
-        'user-agent':
-          'Mozilla/5.0 (compatible; FetchBot/2.0; +https://t.me/Xitexee)',
+        'user-agent': 'Mozilla/5.0 (compatible; FetchBot/2.0; +https://t.me/Xitexee)',
         accept:
           'text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,*/*;q=0.7',
         'accept-language': 'en-US,en;q=0.9',
