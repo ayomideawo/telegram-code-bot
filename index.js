@@ -58,6 +58,24 @@ const NOTIFY_ON_JOIN =
 const NOTIFY_ON_VERIFY =
   String(process.env.NOTIFY_ON_VERIFY ?? 'false').toLowerCase() === 'true';
 
+// ---- Owner WhatsApp button ----
+function normalizeWhatsAppNumber(raw) {
+  let digits = String(raw || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('0')) digits = '234' + digits.slice(1);
+  return digits;
+}
+
+const WA_OWNER_NUMBER = normalizeWhatsAppNumber(
+  process.env.OWNER_WHATSAPP || '07076059940'
+);
+const WA_OWNER_MESSAGE =
+  process.env.OWNER_WHATSAPP_MESSAGE ||
+  'Hello Xitexe 👋 I need help with the Code Extractor bot.';
+const WA_OWNER_URL = WA_OWNER_NUMBER
+  ? `https://wa.me/${WA_OWNER_NUMBER}?text=${encodeURIComponent(WA_OWNER_MESSAGE)}`
+  : null;
+
 if (!BOT_TOKEN) {
   console.error('❌ TELEGRAM_BOT_TOKEN is required');
   process.exit(1);
@@ -112,6 +130,47 @@ You can now paste any website link to extract its code.${BRAND.footer}`,
 };
 
 /* ============================================================
+   Keyboard builders
+   ============================================================ */
+
+function addWhatsAppButton(kb) {
+  if (WA_OWNER_URL) kb.url('💬 WhatsApp Owner', WA_OWNER_URL);
+  return kb;
+}
+
+function buildStartKeyboard() {
+  const kb = new InlineKeyboard();
+  kb.url(`📢 @${CHANNEL_USERNAME}`, CHANNEL_URL);
+  if (WA_OWNER_URL) kb.url('💬 WhatsApp Owner', WA_OWNER_URL);
+  return kb;
+}
+
+function buildGateKeyboard() {
+  const kb = new InlineKeyboard()
+    .url(`📢 Join @${CHANNEL_USERNAME}`, CHANNEL_URL)
+    .row()
+    .text('✅ I have joined — Verify', 'verify_join');
+  if (WA_OWNER_URL) kb.row().url('💬 WhatsApp Owner', WA_OWNER_URL);
+  return kb;
+}
+
+function buildContactKeyboard() {
+  const kb = new InlineKeyboard();
+  if (WA_OWNER_URL) kb.url('💬 WhatsApp Owner', WA_OWNER_URL);
+  kb.url(`📢 @${CHANNEL_USERNAME}`, CHANNEL_URL);
+  return kb;
+}
+
+function buildVerifiedKeyboard() {
+  return buildContactKeyboard();
+}
+
+function buildUseBotKeyboard() {
+  if (!botUsername) return undefined;
+  return new InlineKeyboard().url('🚀 Use Bot', `https://t.me/${botUsername}`);
+}
+
+/* ============================================================
    Helpers
    ============================================================ */
 
@@ -139,11 +198,6 @@ function isTargetChannel(chat) {
     return true;
   }
   return false;
-}
-
-function buildUseBotKeyboard() {
-  if (!botUsername) return undefined;
-  return new InlineKeyboard().url('🚀 Use Bot', `https://t.me/${botUsername}`);
 }
 
 const joinCache = new Map();
@@ -187,14 +241,9 @@ async function checkMembership(ctx) {
 }
 
 async function sendJoinGate(ctx) {
-  const kb = new InlineKeyboard()
-    .url(`📢 Join @${CHANNEL_USERNAME}`, CHANNEL_URL)
-    .row()
-    .text('✅ I have joined — Verify', 'verify_join');
-
   await ctx.reply(TEXTS.gate, {
     parse_mode: 'HTML',
-    reply_markup: kb,
+    reply_markup: buildGateKeyboard(),
     disable_web_page_preview: true,
   });
 }
@@ -368,6 +417,7 @@ bot.callbackQuery('verify_join', async (ctx) => {
       .editMessageText(TEXTS.verified, {
         parse_mode: 'HTML',
         disable_web_page_preview: true,
+        reply_markup: buildVerifiedKeyboard(),
       })
       .catch(() => {});
     if (userId) await postVerifyNotification(ctx.api, ctx.from);
@@ -387,6 +437,7 @@ bot.command('start', async (ctx) => {
   await ctx.reply(TEXTS.start, {
     parse_mode: 'HTML',
     disable_web_page_preview: true,
+    reply_markup: buildStartKeyboard(),
   });
 });
 
@@ -403,6 +454,7 @@ bot.on('message:text', async (ctx) => {
     await ctx.reply(TEXTS.needUrl, {
       parse_mode: 'HTML',
       disable_web_page_preview: true,
+      reply_markup: buildContactKeyboard(),
     });
     return;
   }
@@ -420,7 +472,8 @@ async function handleUrl(ctx, urlStr) {
   const wait = getRateLimitRemaining(userId);
   if (wait > 0) {
     await ctx.reply(
-      `⏳ Slow down a bit — try again in ${Math.ceil(wait / 1000)}s.`
+      `⏳ Slow down a bit — try again in ${Math.ceil(wait / 1000)}s.`,
+      { reply_markup: buildContactKeyboard() }
     );
     return;
   }
@@ -433,7 +486,9 @@ async function handleUrl(ctx, urlStr) {
   try {
     const validation = validateUrl(urlStr);
     if (!validation.ok) {
-      await editOrReply(ctx, statusMsg, `❌ <b>${validation.reason}</b>`);
+      await editOrReply(ctx, statusMsg, `❌ <b>${validation.reason}</b>`, {
+        reply_markup: buildContactKeyboard(),
+      });
       return;
     }
 
@@ -446,7 +501,8 @@ async function handleUrl(ctx, urlStr) {
       await editOrReply(
         ctx,
         statusMsg,
-        `❌ <b>Site returned</b> <code>${page.status} ${page.statusText}</code>`
+        `❌ <b>Site returned</b> <code>${page.status} ${page.statusText}</code>`,
+        { reply_markup: buildContactKeyboard() }
       );
       return;
     }
@@ -468,7 +524,8 @@ async function handleUrl(ctx, urlStr) {
         await editOrReply(
           ctx,
           statusMsg,
-          `❌ <b>That link points to a ${ctLower.split('/')[0]} file.</b>\n\nI only extract code from HTML / text pages.`
+          `❌ <b>That link points to a ${ctLower.split('/')[0]} file.</b>\n\nI only extract code from HTML / text pages.`,
+          { reply_markup: buildContactKeyboard() }
         );
         return;
       }
@@ -478,7 +535,8 @@ async function handleUrl(ctx, urlStr) {
         statusMsg,
         `📄 <b>Fetched non-HTML content</b>\n\n▫️ Type: <code>${escapeHtml(
           page.contentType || 'unknown'
-        )}</code>\n▫️ Size: <code>${formatBytes(page.sizeBytes)}</code>`
+        )}</code>\n▫️ Size: <code>${formatBytes(page.sizeBytes)}</code>`,
+        { reply_markup: buildContactKeyboard() }
       );
 
       const ext = guessExtension(page.contentType);
@@ -510,7 +568,9 @@ async function handleUrl(ctx, urlStr) {
       `▫️ 🔗 Linked JS: <code>${extracted.linkedScripts.length}</code>` +
       BRAND.footer;
 
-    await editOrReply(ctx, statusMsg, summary);
+    await editOrReply(ctx, statusMsg, summary, {
+      reply_markup: buildContactKeyboard(),
+    });
 
     // 1. HTML file
     await sendFile(
@@ -549,10 +609,13 @@ async function handleUrl(ctx, urlStr) {
             `<b>🧩 Code blocks (${extracted.codeBlocks.length})</b>\n\n<pre>${escapeHtml(
               combined
             )}</pre>`,
-            { parse_mode: 'HTML' }
+            {
+              parse_mode: 'HTML',
+              reply_markup: buildContactKeyboard(),
+            }
           );
         } catch {
-          await ctx.reply(combined);
+          await ctx.reply(combined, { reply_markup: buildContactKeyboard() });
         }
       } else {
         await sendFile(
@@ -594,6 +657,7 @@ async function handleUrl(ctx, urlStr) {
         await ctx.reply(lines2.join('\n'), {
           parse_mode: 'HTML',
           disable_web_page_preview: true,
+          reply_markup: buildContactKeyboard(),
         });
       }
     }
@@ -602,7 +666,8 @@ async function handleUrl(ctx, urlStr) {
     await editOrReply(
       ctx,
       statusMsg,
-      `❌ <b>Couldn't fetch that link</b>\n\n${escapeHtml(friendlyError(err))}`
+      `❌ <b>Couldn't fetch that link</b>\n\n${escapeHtml(friendlyError(err))}`,
+      { reply_markup: buildContactKeyboard() }
     );
   }
 }
@@ -671,6 +736,11 @@ async function main() {
         NOTIFY_ON_VERIFY ? 'ON' : 'OFF'
       }`
     );
+    if (WA_OWNER_URL) {
+      console.log(`💬 WhatsApp button → wa.me/${WA_OWNER_NUMBER}`);
+    } else {
+      console.warn('⚠️ OWNER_WHATSAPP is empty: WhatsApp button disabled');
+    }
 
     app.listen(PORT, () => {
       console.log(`🚀 Server listening on port ${PORT}`);
