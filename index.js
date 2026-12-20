@@ -83,90 +83,23 @@ async function sendFile(ctx, buffer, filename, caption) {
 }
 
 /* ============================================================
-   Commands
+   Start message (no commands listed)
    ============================================================ */
 
 bot.command('start', async (ctx) => {
   await ctx.reply(
-    `👋 <b>Welcome to Code Extractor Bot!</b>\n\n` +
-      `Send me any website URL and I'll fetch it and send back:\n` +
-      `• 📄 Full HTML source\n` +
-      `• 📜 Inline JavaScript\n` +
-      `• 🎨 Inline CSS\n` +
-      `• 🧩 Code blocks (&lt;pre&gt;&lt;code&gt;)\n` +
-      `• 🔗 Linked CSS/JS list\n\n` +
-      `<b>Commands:</b>\n` +
-      `• Just send a URL — full extraction\n` +
-      `• /html &lt;url&gt; — HTML source only\n` +
-      `• /code &lt;url&gt; — code blocks only\n` +
-      `• /full &lt;url&gt; — also download linked CSS/JS\n` +
-      `• /ping — check if I'm alive\n` +
-      `• /help — show this again`,
-    { parse_mode: 'HTML', disable_web_page_preview: true }
+    `🔗 Paste any website link and I will extract its code.`
   );
-});
-
-bot.command('help', async (ctx) => {
-  await ctx.reply(
-    `<b>How to use</b>\n\n` +
-      `1. Send me a URL: <code>https://example.com</code>\n` +
-      `2. I fetch it, extract everything, and send back:\n` +
-      `   • <code>page.html</code> — full HTML\n` +
-      `   • <code>inline-scripts.js</code> — all inline JS\n` +
-      `   • <code>inline-styles.css</code> — all inline CSS\n` +
-      `   • <code>code-blocks.txt</code> — &lt;pre&gt;&lt;code&gt; blocks\n` +
-      `   • A summary message\n\n` +
-      `<b>Notes</b>\n` +
-      `• Only http:// and https:// URLs\n` +
-      `• Private / internal URLs are blocked\n` +
-      `• JavaScript-rendered (SPA) sites may return an empty shell\n` +
-      `• Some sites block bots — you'll get an error if so`,
-    { parse_mode: 'HTML', disable_web_page_preview: true }
-  );
-});
-
-bot.command('ping', async (ctx) => {
-  await ctx.reply('🏓 Pong!');
-});
-
-bot.command('html', async (ctx) => {
-  const url = extractFirstUrl(ctx.match || '');
-  if (!url) {
-    await ctx.reply('Usage: /html <url>\nExample: /html https://example.com');
-    return;
-  }
-  await handleUrl(ctx, url, 'html');
-});
-
-bot.command('code', async (ctx) => {
-  const url = extractFirstUrl(ctx.match || '');
-  if (!url) {
-    await ctx.reply('Usage: /code <url>\nExample: /code https://example.com');
-    return;
-  }
-  await handleUrl(ctx, url, 'code');
-});
-
-bot.command('full', async (ctx) => {
-  const url = extractFirstUrl(ctx.match || '');
-  if (!url) {
-    await ctx.reply(
-      'Usage: /full <url>\nDownloads HTML + inline + linked CSS/JS (max 10 each).'
-    );
-    return;
-  }
-  await handleUrl(ctx, url, 'full-with-links');
 });
 
 /* ============================================================
-   Message handler
+   Message handler — URL only
    ============================================================ */
 
 bot.on('message:text', async (ctx) => {
   const text = ctx.message.text.trim();
   if (text.startsWith('/')) return;
 
-  // Optional allowlist
   if (ALLOWED_USERS && !ALLOWED_USERS.has(ctx.from.id)) {
     await ctx.reply('⛔ You are not authorized to use this bot.');
     return;
@@ -175,21 +108,19 @@ bot.on('message:text', async (ctx) => {
   const url = extractFirstUrl(text);
   if (!url) {
     await ctx.reply(
-      `Please send me a website URL and I'll extract its code.\n\n` +
-        `Example: https://example.com\n\n` +
-        `Type /help for more info.`
+      `🔗 Please paste a website link (e.g. https://example.com) to extract its code.`
     );
     return;
   }
 
-  await handleUrl(ctx, url, 'full');
+  await handleUrl(ctx, url);
 });
 
 /* ============================================================
    Core URL handler
    ============================================================ */
 
-async function handleUrl(ctx, urlStr, mode) {
+async function handleUrl(ctx, urlStr) {
   const userId = ctx.from?.id || ctx.chat.id;
 
   const wait = getRateLimitRemaining(userId);
@@ -266,20 +197,15 @@ async function handleUrl(ctx, urlStr, mode) {
     await editOrReply(ctx, statusMsg, summary);
 
     // HTML file
-    if (mode === 'full' || mode === 'html' || mode === 'full-with-links') {
-      await sendFile(
-        ctx,
-        Buffer.from(page.text, 'utf8'),
-        filenameFromUrl(page.finalUrl, 'html'),
-        `📄 Full HTML source — ${formatBytes(page.sizeBytes)}, ${page.text.split('\n').length.toLocaleString()} lines`
-      );
-    }
+    await sendFile(
+      ctx,
+      Buffer.from(page.text, 'utf8'),
+      filenameFromUrl(page.finalUrl, 'html'),
+      `📄 Full HTML source — ${formatBytes(page.sizeBytes)}, ${page.text.split('\n').length.toLocaleString()} lines`
+    );
 
     // Inline scripts
-    if (
-      extracted.inlineScripts.length &&
-      (mode === 'full' || mode === 'code' || mode === 'full-with-links')
-    ) {
+    if (extracted.inlineScripts.length) {
       const combined = combineScripts(extracted.inlineScripts);
       await sendFile(
         ctx,
@@ -290,10 +216,7 @@ async function handleUrl(ctx, urlStr, mode) {
     }
 
     // Inline styles
-    if (
-      extracted.inlineStyles.length &&
-      (mode === 'full' || mode === 'code' || mode === 'full-with-links')
-    ) {
+    if (extracted.inlineStyles.length) {
       const combined = combineStyles(extracted.inlineStyles);
       await sendFile(
         ctx,
@@ -304,10 +227,7 @@ async function handleUrl(ctx, urlStr, mode) {
     }
 
     // Code blocks
-    if (
-      extracted.codeBlocks.length &&
-      (mode === 'full' || mode === 'code' || mode === 'full-with-links')
-    ) {
+    if (extracted.codeBlocks.length) {
       const combined = combineCodeBlocks(extracted.codeBlocks);
 
       if (combined.length <= 3800) {
@@ -353,60 +273,6 @@ async function handleUrl(ctx, urlStr, mode) {
           parse_mode: 'HTML',
           disable_web_page_preview: true,
         });
-      }
-    }
-
-    // /full — also download linked files
-    if (mode === 'full-with-links') {
-      const resources = [
-        ...extracted.linkedStyles.slice(0, 10).map((u) => ({ url: u, type: 'css' })),
-        ...extracted.linkedScripts.slice(0, 10).map((u) => ({ url: u, type: 'js' })),
-      ];
-
-      if (resources.length) {
-        const notice = await ctx.reply(
-          `⬇️ Downloading ${resources.length} linked file(s)...`
-        );
-
-        let ok = 0;
-        let failed = 0;
-
-        for (const res of resources) {
-          try {
-            const r = await fetch(res.url, {
-              headers: { 'user-agent': 'Mozilla/5.0 (compatible; CodeExtractorBot/1.0)' },
-              signal: AbortSignal.timeout(10000),
-            });
-            if (!r.ok) {
-              failed++;
-              continue;
-            }
-            const text = await r.text();
-            if (text.length > 1024 * 1024) {
-              failed++;
-              continue;
-            }
-            await sendFile(
-              ctx,
-              Buffer.from(text, 'utf8'),
-              filenameFromUrl(res.url, res.type),
-              `${res.type === 'css' ? '🎨 CSS' : '📜 JS'} from ${res.url}`
-            );
-            ok++;
-          } catch {
-            failed++;
-          }
-        }
-
-        try {
-          await ctx.api.editMessageText(
-            ctx.chat.id,
-            notice.message_id,
-            `✅ Linked files — sent: ${ok}, skipped: ${failed}`
-          );
-        } catch {
-          // ignore
-        }
       }
     }
   } catch (err) {
@@ -456,6 +322,7 @@ async function main() {
     app.use('/webhook', webhookCallback(bot, 'express'));
 
     await bot.init();
+    await bot.api.setMyCommands([]).catch(() => {});
     await bot.api.setWebhook(WEBHOOK_URL, {
       drop_pending_updates: true,
       allowed_updates: ['message'],
@@ -467,6 +334,7 @@ async function main() {
     });
   } else {
     console.log('🤖 Starting bot in polling mode...');
+    await bot.api.setMyCommands([]).catch(() => {});
     await bot.api.deleteWebhook({ drop_pending_updates: true });
     await bot.start({
       drop_pending_updates: true,
