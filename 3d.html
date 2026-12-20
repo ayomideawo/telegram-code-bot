@@ -13,8 +13,10 @@
     --blue: #2979ff;
     --text: #e6f7ff;
     --muted: #7fa6c9;
-    --panel: rgba(8, 18, 32, 0.78);
+    --panel: rgba(8, 18, 32, 0.82);
     --border: rgba(0, 229, 255, 0.25);
+    --danger: #ff5c7a;
+    --success: #25d366;
   }
   * { box-sizing: border-box; }
   html, body {
@@ -58,11 +60,7 @@
     justify-content: space-between;
     gap: 10px;
   }
-  .brand-left {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-  }
+  .brand-left { display: flex; align-items: center; gap: 10px; }
   .logo {
     width: 40px; height: 40px;
     border-radius: 12px;
@@ -77,26 +75,155 @@
     0%,100% { transform: translateZ(0) scale(1); box-shadow: 0 0 20px rgba(0,229,255,.3); }
     50% { transform: translateZ(16px) scale(1.05); box-shadow: 0 0 36px rgba(0,229,255,.65); }
   }
-  .title {
-    font-size: 16px;
-    font-weight: 800;
-    letter-spacing: .02em;
-  }
-  .subtitle {
-    font-size: 11px;
-    color: var(--muted);
-    font-family: monospace;
-  }
+  .title { font-size: 16px; font-weight: 800; letter-spacing: .02em; }
+  .subtitle { font-size: 11px; color: var(--muted); font-family: monospace; }
   .badge {
-    font-size: 10px;
-    font-weight: 700;
-    color: var(--cyan);
-    border: 1px solid var(--border);
-    padding: 4px 8px;
-    border-radius: 999px;
-    background: rgba(0,229,255,.08);
+    font-size: 10px; font-weight: 700; color: var(--cyan);
+    border: 1px solid var(--border); padding: 4px 8px;
+    border-radius: 999px; background: rgba(0,229,255,.08);
     white-space: nowrap;
   }
+  .badge.unlocked { color: var(--success); border-color: rgba(37,211,102,.4); background: rgba(37,211,102,.1); }
+
+  /* ---------- Lock screen ---------- */
+  .lock-screen {
+    position: fixed;
+    inset: 0;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background: rgba(3, 7, 12, 0.86);
+    backdrop-filter: blur(10px);
+    transition: opacity .35s ease, visibility .35s ease;
+  }
+  .lock-screen.hidden {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+  .lock-card {
+    width: 100%;
+    max-width: 440px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    padding: 24px 20px;
+    box-shadow: 0 30px 80px rgba(0,0,0,.7), 0 0 40px rgba(0,229,255,.12);
+    transform-style: preserve-3d;
+    animation: floatIn .45s ease;
+  }
+  @keyframes floatIn {
+    from { opacity: 0; transform: translateY(18px) rotateX(8deg); }
+    to { opacity: 1; transform: translateY(0) rotateX(0); }
+  }
+  .lock-icon {
+    width: 64px; height: 64px;
+    margin: 0 auto 14px;
+    border-radius: 18px;
+    background: linear-gradient(135deg, rgba(0,229,255,.18), rgba(41,121,255,.08));
+    border: 1px solid var(--border);
+    display: grid; place-items: center;
+    font-size: 32px;
+    box-shadow: 0 0 30px rgba(0,229,255,.25);
+  }
+  .lock-card h2 {
+    margin: 0 0 8px;
+    text-align: center;
+    font-size: 20px;
+    font-weight: 800;
+  }
+  .lock-card p {
+    margin: 0 0 18px;
+    text-align: center;
+    font-size: 13px;
+    color: var(--muted);
+    line-height: 1.5;
+  }
+  .step-list {
+    background: rgba(0,0,0,.35);
+    border: 1px solid rgba(0,229,255,.14);
+    border-radius: 12px;
+    padding: 12px 14px;
+    margin-bottom: 16px;
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.7;
+  }
+  .step-list b { color: var(--text); }
+  .step-list .step-num {
+    display: inline-grid;
+    place-items: center;
+    width: 18px; height: 18px;
+    border-radius: 50%;
+    background: rgba(0,229,255,.15);
+    color: var(--cyan);
+    font-size: 10px;
+    font-weight: 800;
+    margin-right: 6px;
+  }
+  .lock-actions {
+    display: grid;
+    gap: 8px;
+    margin-bottom: 16px;
+  }
+  .btn {
+    border: none;
+    border-radius: 10px;
+    padding: 12px 16px;
+    font-weight: 800;
+    font-size: 13px;
+    cursor: pointer;
+    background: linear-gradient(135deg, #00e5ff, #2979ff);
+    color: #02121c;
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    transition: transform .12s ease, box-shadow .12s ease;
+    box-shadow: 0 0 20px rgba(0,229,255,.35);
+  }
+  .btn:active { transform: scale(.97); }
+  .btn:disabled { opacity: .55; cursor: wait; }
+  .btn.secondary {
+    background: rgba(0,229,255,.1);
+    color: var(--cyan);
+    border: 1px solid var(--border);
+    box-shadow: none;
+  }
+  .code-form {
+    display: flex;
+    gap: 8px;
+  }
+  .code-form input {
+    flex: 1;
+    min-width: 0;
+    padding: 12px 14px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: rgba(0,0,0,.55);
+    color: var(--text);
+    font-family: monospace;
+    font-size: 14px;
+    text-transform: uppercase;
+    letter-spacing: .08em;
+    outline: none;
+  }
+  .code-form input:focus {
+    border-color: var(--cyan);
+    box-shadow: 0 0 0 3px rgba(0,229,255,.16);
+  }
+  .lock-error {
+    margin-top: 10px;
+    font-size: 12px;
+    color: var(--danger);
+    text-align: center;
+    min-height: 16px;
+  }
+
+  /* ---------- Main app ---------- */
   .hero-card {
     margin-top: auto;
     margin-bottom: 14px;
@@ -110,21 +237,9 @@
     perspective: 900px;
     transition: transform .15s ease;
   }
-  .hero-card h2 {
-    margin: 0 0 4px;
-    font-size: 18px;
-    font-weight: 800;
-  }
-  .hero-card p {
-    margin: 0 0 14px;
-    font-size: 12px;
-    color: var(--muted);
-    line-height: 1.45;
-  }
-  .input-row {
-    display: flex;
-    gap: 8px;
-  }
+  .hero-card h2 { margin: 0 0 4px; font-size: 18px; font-weight: 800; }
+  .hero-card p { margin: 0 0 14px; font-size: 12px; color: var(--muted); line-height: 1.45; }
+  .input-row { display: flex; gap: 8px; }
   .input-row input {
     flex: 1;
     min-width: 0;
@@ -140,21 +255,6 @@
     border-color: var(--cyan);
     box-shadow: 0 0 0 3px rgba(0,229,255,.16);
   }
-  .btn {
-    border: none;
-    border-radius: 10px;
-    padding: 12px 16px;
-    font-weight: 800;
-    font-size: 13px;
-    cursor: pointer;
-    background: linear-gradient(135deg, #00e5ff, #2979ff);
-    color: #02121c;
-    white-space: nowrap;
-    transition: transform .12s ease, box-shadow .12s ease;
-    box-shadow: 0 0 20px rgba(0,229,255,.35);
-  }
-  .btn:active { transform: scale(.96); }
-  .btn:disabled { opacity: .55; cursor: wait; }
   .result-card {
     margin-bottom: 12px;
     background: var(--panel);
@@ -165,59 +265,33 @@
     display: none;
     animation: floatIn .35s ease;
   }
-  @keyframes floatIn {
-    from { opacity: 0; transform: translateY(14px) rotateX(8deg); }
-    to { opacity: 1; transform: translateY(0) rotateX(0); }
-  }
   .result-card.show { display: block; }
   .result-title {
-    font-size: 13px;
-    font-weight: 800;
-    color: var(--cyan);
+    font-size: 13px; font-weight: 800; color: var(--cyan);
     margin-bottom: 8px;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
+    display: flex; justify-content: space-between; align-items: center;
   }
   .stat-grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 8px;
-    font-size: 12px;
-    color: var(--muted);
-    margin-bottom: 10px;
+    display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+    font-size: 12px; color: var(--muted); margin-bottom: 10px;
   }
   .stat-grid b { color: var(--text); }
-  .file-list {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin-top: 8px;
-  }
+  .file-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
   .file-btn {
     background: rgba(0,229,255,.1);
     border: 1px solid var(--border);
     color: var(--cyan);
-    font-size: 11px;
-    font-weight: 700;
-    padding: 6px 10px;
-    border-radius: 8px;
-    cursor: pointer;
+    font-size: 11px; font-weight: 700;
+    padding: 6px 10px; border-radius: 8px; cursor: pointer;
   }
   .file-btn:active { background: rgba(0,229,255,.25); }
   .footer-links {
-    display: flex;
-    gap: 8px;
-    justify-content: center;
-    margin-top: 8px;
+    display: flex; gap: 8px; justify-content: center; margin-top: 8px;
   }
   .footer-links a {
-    color: var(--muted);
-    font-size: 11px;
-    text-decoration: none;
+    color: var(--muted); font-size: 11px; text-decoration: none;
     border: 1px solid rgba(127,166,201,.25);
-    padding: 5px 10px;
-    border-radius: 999px;
+    padding: 5px 10px; border-radius: 999px;
   }
   .spinner {
     width: 16px; height: 16px;
@@ -235,6 +309,37 @@
 <canvas id="three-canvas"></canvas>
 <div class="vignette"></div>
 
+<!-- ============ LOCK SCREEN ============ -->
+<div class="lock-screen" id="lock-screen">
+  <div class="lock-card">
+    <div class="lock-icon">🔒</div>
+    <h2>Private Code Required</h2>
+    <p>Join our channel and get your private access code from the bot before using the 3D Scanner.</p>
+
+    <div class="step-list">
+      <div><span class="step-num">1</span> Join <b>@Xitexee</b> channel</div>
+      <div><span class="step-num">2</span> Open the bot and tap <b>Get Website Code</b></div>
+      <div><span class="step-num">3</span> Enter your private code below</div>
+    </div>
+
+    <div class="lock-actions">
+      <a class="btn secondary" href="https://t.me/Xitexee" target="_blank" rel="noopener">
+        📢 Join @Xitexee
+      </a>
+      <a class="btn" href="https://t.me/XitexeExtractorbot?start=getcode" target="_blank" rel="noopener">
+        🤖 Open Bot for Private Code
+      </a>
+    </div>
+
+    <div class="code-form">
+      <input id="code-input" type="text" placeholder="XTX-XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" />
+      <button id="unlock-btn" class="btn">🔓 Unlock</button>
+    </div>
+    <div class="lock-error" id="lock-error"></div>
+  </div>
+</div>
+
+<!-- ============ MAIN APP ============ -->
 <div class="ui">
   <div class="brand">
     <div class="brand-left">
@@ -244,7 +349,7 @@
         <div class="subtitle">3D SCRAPE &amp; DEOBFUSCATE · by ayocodes</div>
       </div>
     </div>
-    <div class="badge">3D WEBGL</div>
+    <div class="badge" id="lock-badge">🔒 LOCKED</div>
   </div>
 
   <div>
@@ -275,6 +380,9 @@
 
 <script>
 (function () {
+  /* ============================================================
+     Three.js 3D background
+     ============================================================ */
   const canvas = document.getElementById('three-canvas');
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -289,35 +397,24 @@
   const group = new THREE.Group();
   scene.add(group);
 
-  // Outer wireframe icosahedron
-  const icoGeo = new THREE.IcosahedronGeometry(2.15, 1);
-  const icoMat = new THREE.MeshBasicMaterial({
-    color: 0x00e5ff,
-    wireframe: true,
-    transparent: true,
-    opacity: 0.55,
-  });
-  const ico = new THREE.Mesh(icoGeo, icoMat);
+  const ico = new THREE.Mesh(
+    new THREE.IcosahedronGeometry(2.15, 1),
+    new THREE.MeshBasicMaterial({ color: 0x00e5ff, wireframe: true, transparent: true, opacity: 0.55 })
+  );
   group.add(ico);
 
-  // Inner octahedron (counter-rotating)
-  const octaGeo = new THREE.OctahedronGeometry(1.15, 0);
-  const octaMat = new THREE.MeshBasicMaterial({
-    color: 0x7df9ff,
-    wireframe: true,
-    transparent: true,
-    opacity: 0.85,
-  });
-  const octa = new THREE.Mesh(octaGeo, octaMat);
+  const octa = new THREE.Mesh(
+    new THREE.OctahedronGeometry(1.15, 0),
+    new THREE.MeshBasicMaterial({ color: 0x7df9ff, wireframe: true, transparent: true, opacity: 0.85 })
+  );
   group.add(octa);
 
-  // Core glowing sphere
-  const coreGeo = new THREE.SphereGeometry(0.32, 24, 24);
-  const coreMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-  const core = new THREE.Mesh(coreGeo, coreMat);
+  const core = new THREE.Mesh(
+    new THREE.SphereGeometry(0.32, 24, 24),
+    new THREE.MeshBasicMaterial({ color: 0xffffff })
+  );
   group.add(core);
 
-  // Orbit rings
   const ring1 = new THREE.Mesh(
     new THREE.TorusGeometry(2.9, 0.012, 8, 120),
     new THREE.MeshBasicMaterial({ color: 0x2979ff, transparent: true, opacity: 0.65 })
@@ -333,7 +430,6 @@
   ring2.rotation.y = 0.6;
   scene.add(ring2);
 
-  // Particle starfield
   const starCount = 700;
   const positions = new Float32Array(starCount * 3);
   for (let i = 0; i < starCount * 3; i += 3) {
@@ -343,23 +439,18 @@
   }
   const starGeo = new THREE.BufferGeometry();
   starGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  const starMat = new THREE.PointsMaterial({
-    color: 0x8be9ff,
-    size: 0.05,
-    transparent: true,
-    opacity: 0.8,
-  });
-  const stars = new THREE.Points(starGeo, starMat);
+  const stars = new THREE.Points(
+    starGeo,
+    new THREE.PointsMaterial({ color: 0x8be9ff, size: 0.05, transparent: true, opacity: 0.8 })
+  );
   scene.add(stars);
 
-  // Mouse / touch parallax
   let mx = 0, my = 0;
   window.addEventListener('pointermove', (e) => {
     mx = (e.clientX / window.innerWidth - 0.5) * 2;
     my = (e.clientY / window.innerHeight - 0.5) * 2;
   });
 
-  // Card 3D tilt
   const tiltCard = document.getElementById('tilt-card');
   window.addEventListener('pointermove', (e) => {
     const rx = ((e.clientY / window.innerHeight) - 0.5) * -8;
@@ -367,7 +458,6 @@
     tiltCard.style.transform = `rotateX(${rx}deg) rotateY(${ry}deg)`;
   });
 
-  // Animation loop
   const clock = new THREE.Clock();
   function animate() {
     requestAnimationFrame(animate);
@@ -402,7 +492,6 @@
     renderer.setSize(window.innerWidth, window.innerHeight);
   });
 
-  // Telegram WebApp init
   if (window.Telegram && window.Telegram.WebApp) {
     try {
       window.Telegram.WebApp.ready();
@@ -410,7 +499,94 @@
     } catch (_) {}
   }
 
-  /* ---------- Extractor UI ---------- */
+  /* ============================================================
+     Access gate logic
+     ============================================================ */
+  const TOKEN_KEY = 'fetch_access_token';
+  const lockScreen = document.getElementById('lock-screen');
+  const codeInput = document.getElementById('code-input');
+  const unlockBtn = document.getElementById('unlock-btn');
+  const lockError = document.getElementById('lock-error');
+  const lockBadge = document.getElementById('lock-badge');
+
+  let accessToken = localStorage.getItem(TOKEN_KEY) || '';
+
+  function setLocked(locked, message) {
+    if (locked) {
+      lockScreen.classList.remove('hidden');
+      lockBadge.textContent = '🔒 LOCKED';
+      lockBadge.className = 'badge';
+      if (message) lockError.textContent = message;
+    } else {
+      lockScreen.classList.add('hidden');
+      lockBadge.textContent = '🔓 UNLOCKED';
+      lockBadge.className = 'badge unlocked';
+      lockError.textContent = '';
+    }
+  }
+
+  async function checkExistingToken() {
+    if (!accessToken) {
+      setLocked(true);
+      return;
+    }
+    try {
+      const r = await fetch('/api/access-status?token=' + encodeURIComponent(accessToken));
+      const data = await r.json();
+      if (r.ok && data.ok) {
+        setLocked(false);
+      } else {
+        accessToken = '';
+        localStorage.removeItem(TOKEN_KEY);
+        setLocked(true);
+      }
+    } catch {
+      setLocked(true);
+    }
+  }
+
+  unlockBtn.addEventListener('click', async () => {
+    const code = codeInput.value.trim().toUpperCase();
+    if (!code) {
+      lockError.textContent = 'Enter your private code first.';
+      return;
+    }
+    unlockBtn.disabled = true;
+    unlockBtn.innerHTML = '<span class="spinner"></span>';
+    lockError.textContent = '';
+
+    try {
+      const r = await fetch('/api/verify-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code }),
+      });
+      const data = await r.json();
+      if (!r.ok || !data.ok) {
+        throw new Error(data.error || 'Invalid code');
+      }
+
+      accessToken = data.token;
+      localStorage.setItem(TOKEN_KEY, accessToken);
+      codeInput.value = '';
+      setLocked(false);
+    } catch (err) {
+      lockError.textContent = err.message || 'Invalid code';
+    } finally {
+      unlockBtn.disabled = false;
+      unlockBtn.textContent = '🔓 Unlock';
+    }
+  });
+
+  codeInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') unlockBtn.click();
+  });
+
+  checkExistingToken();
+
+  /* ============================================================
+     Extractor UI
+     ============================================================ */
   const urlInput = document.getElementById('url-input');
   const scanBtn = document.getElementById('scan-btn');
   const resultCard = document.getElementById('result');
@@ -418,8 +594,6 @@
   const resStatus = document.getElementById('res-status');
   const resStats = document.getElementById('res-stats');
   const resFiles = document.getElementById('res-files');
-
-  let lastPayload = null;
 
   function downloadText(filename, text) {
     const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
@@ -434,6 +608,10 @@
   }
 
   scanBtn.addEventListener('click', async () => {
+    if (!accessToken) {
+      setLocked(true, 'Unlock with your private code first.');
+      return;
+    }
     const url = urlInput.value.trim();
     if (!url) {
       urlInput.focus();
@@ -446,14 +624,23 @@
     try {
       const r = await fetch('/api/extract', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url }),
+        headers: {
+          'Content-Type': 'application/json',
+          'x-access-token': accessToken,
+        },
+        body: JSON.stringify({ url, token: accessToken }),
       });
       const data = await r.json();
+
+      if (r.status === 401) {
+        accessToken = '';
+        localStorage.removeItem(TOKEN_KEY);
+        setLocked(true, 'Access expired. Get a fresh private code from the bot.');
+        throw new Error('Access expired — get a new code from the bot');
+      }
       if (!r.ok || !data.ok) {
         throw new Error(data.error || 'Extraction failed');
       }
-      lastPayload = data;
 
       resUrl.textContent = data.finalUrl || url;
       resStatus.textContent = `HTTP ${data.status}`;
