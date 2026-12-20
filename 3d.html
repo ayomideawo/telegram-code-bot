@@ -1,0 +1,519 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>FETCH v2.0 — 3D Code Extractor</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root {
+    --bg: #05080f;
+    --cyan: #00e5ff;
+    --blue: #2979ff;
+    --text: #e6f7ff;
+    --muted: #7fa6c9;
+    --panel: rgba(8, 18, 32, 0.78);
+    --border: rgba(0, 229, 255, 0.25);
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    width: 100%; height: 100%;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  }
+  #three-canvas {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    z-index: 0;
+  }
+  .vignette {
+    position: fixed;
+    inset: 0;
+    background: radial-gradient(circle at 50% 45%, transparent 30%, rgba(0,0,0,0.72) 100%);
+    pointer-events: none;
+    z-index: 1;
+  }
+  .ui {
+    position: relative;
+    z-index: 2;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 18px 16px 20px;
+    max-width: 680px;
+    margin: 0 auto;
+    overflow-y: auto;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .brand-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .logo {
+    width: 40px; height: 40px;
+    border-radius: 12px;
+    background: linear-gradient(135deg, rgba(0,229,255,.25), rgba(41,121,255,.15));
+    border: 1px solid var(--border);
+    display: grid; place-items: center;
+    font-size: 20px;
+    box-shadow: 0 0 24px rgba(0,229,255,.35);
+    animation: pulse3d 3s ease-in-out infinite;
+  }
+  @keyframes pulse3d {
+    0%,100% { transform: translateZ(0) scale(1); box-shadow: 0 0 20px rgba(0,229,255,.3); }
+    50% { transform: translateZ(16px) scale(1.05); box-shadow: 0 0 36px rgba(0,229,255,.65); }
+  }
+  .title {
+    font-size: 16px;
+    font-weight: 800;
+    letter-spacing: .02em;
+  }
+  .subtitle {
+    font-size: 11px;
+    color: var(--muted);
+    font-family: monospace;
+  }
+  .badge {
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--cyan);
+    border: 1px solid var(--border);
+    padding: 4px 8px;
+    border-radius: 999px;
+    background: rgba(0,229,255,.08);
+    white-space: nowrap;
+  }
+  .hero-card {
+    margin-top: auto;
+    margin-bottom: 14px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    padding: 16px;
+    backdrop-filter: blur(14px);
+    box-shadow: 0 20px 50px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.06);
+    transform-style: preserve-3d;
+    perspective: 900px;
+    transition: transform .15s ease;
+  }
+  .hero-card h2 {
+    margin: 0 0 4px;
+    font-size: 18px;
+    font-weight: 800;
+  }
+  .hero-card p {
+    margin: 0 0 14px;
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.45;
+  }
+  .input-row {
+    display: flex;
+    gap: 8px;
+  }
+  .input-row input {
+    flex: 1;
+    min-width: 0;
+    padding: 12px 14px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: rgba(0,0,0,.55);
+    color: var(--text);
+    font-size: 13px;
+    outline: none;
+  }
+  .input-row input:focus {
+    border-color: var(--cyan);
+    box-shadow: 0 0 0 3px rgba(0,229,255,.16);
+  }
+  .btn {
+    border: none;
+    border-radius: 10px;
+    padding: 12px 16px;
+    font-weight: 800;
+    font-size: 13px;
+    cursor: pointer;
+    background: linear-gradient(135deg, #00e5ff, #2979ff);
+    color: #02121c;
+    white-space: nowrap;
+    transition: transform .12s ease, box-shadow .12s ease;
+    box-shadow: 0 0 20px rgba(0,229,255,.35);
+  }
+  .btn:active { transform: scale(.96); }
+  .btn:disabled { opacity: .55; cursor: wait; }
+  .result-card {
+    margin-bottom: 12px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 14px;
+    backdrop-filter: blur(14px);
+    display: none;
+    animation: floatIn .35s ease;
+  }
+  @keyframes floatIn {
+    from { opacity: 0; transform: translateY(14px) rotateX(8deg); }
+    to { opacity: 1; transform: translateY(0) rotateX(0); }
+  }
+  .result-card.show { display: block; }
+  .result-title {
+    font-size: 13px;
+    font-weight: 800;
+    color: var(--cyan);
+    margin-bottom: 8px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .stat-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--muted);
+    margin-bottom: 10px;
+  }
+  .stat-grid b { color: var(--text); }
+  .file-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 8px;
+  }
+  .file-btn {
+    background: rgba(0,229,255,.1);
+    border: 1px solid var(--border);
+    color: var(--cyan);
+    font-size: 11px;
+    font-weight: 700;
+    padding: 6px 10px;
+    border-radius: 8px;
+    cursor: pointer;
+  }
+  .file-btn:active { background: rgba(0,229,255,.25); }
+  .footer-links {
+    display: flex;
+    gap: 8px;
+    justify-content: center;
+    margin-top: 8px;
+  }
+  .footer-links a {
+    color: var(--muted);
+    font-size: 11px;
+    text-decoration: none;
+    border: 1px solid rgba(127,166,201,.25);
+    padding: 5px 10px;
+    border-radius: 999px;
+  }
+  .spinner {
+    width: 16px; height: 16px;
+    border: 2px solid rgba(0,229,255,.25);
+    border-top-color: var(--cyan);
+    border-radius: 50%;
+    display: inline-block;
+    animation: spin 0.7s linear infinite;
+    vertical-align: middle;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<canvas id="three-canvas"></canvas>
+<div class="vignette"></div>
+
+<div class="ui">
+  <div class="brand">
+    <div class="brand-left">
+      <div class="logo">🛰️</div>
+      <div>
+        <div class="title">FETCH v2.0</div>
+        <div class="subtitle">3D SCRAPE &amp; DEOBFUSCATE · by ayocodes</div>
+      </div>
+    </div>
+    <div class="badge">3D WEBGL</div>
+  </div>
+
+  <div>
+    <div id="result" class="result-card">
+      <div class="result-title">
+        <span id="res-url">Report</span>
+        <span id="res-status">✅</span>
+      </div>
+      <div id="res-stats" class="stat-grid"></div>
+      <div id="res-files" class="file-list"></div>
+    </div>
+
+    <div class="hero-card" id="tilt-card">
+      <h2>Paste any website URL</h2>
+      <p>Extract beautified HTML, deobfuscated JS, cleaned CSS, frameworks, obfuscation signals, and full URL map.</p>
+      <div class="input-row">
+        <input id="url-input" type="url" placeholder="https://example.com" autocomplete="off" />
+        <button id="scan-btn" class="btn">⚡ Scan</button>
+      </div>
+    </div>
+
+    <div class="footer-links">
+      <a href="https://t.me/Xitexee" target="_blank">📢 Channel</a>
+      <a href="https://t.me/XitexeExtractorbot" target="_blank">🤖 Bot</a>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const canvas = document.getElementById('three-canvas');
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+
+  const scene = new THREE.Scene();
+  scene.fog = new THREE.FogExp2(0x05080f, 0.055);
+
+  const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 100);
+  camera.position.set(0, 0, 7.5);
+
+  const group = new THREE.Group();
+  scene.add(group);
+
+  // Outer wireframe icosahedron
+  const icoGeo = new THREE.IcosahedronGeometry(2.15, 1);
+  const icoMat = new THREE.MeshBasicMaterial({
+    color: 0x00e5ff,
+    wireframe: true,
+    transparent: true,
+    opacity: 0.55,
+  });
+  const ico = new THREE.Mesh(icoGeo, icoMat);
+  group.add(ico);
+
+  // Inner octahedron (counter-rotating)
+  const octaGeo = new THREE.OctahedronGeometry(1.15, 0);
+  const octaMat = new THREE.MeshBasicMaterial({
+    color: 0x7df9ff,
+    wireframe: true,
+    transparent: true,
+    opacity: 0.85,
+  });
+  const octa = new THREE.Mesh(octaGeo, octaMat);
+  group.add(octa);
+
+  // Core glowing sphere
+  const coreGeo = new THREE.SphereGeometry(0.32, 24, 24);
+  const coreMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  const core = new THREE.Mesh(coreGeo, coreMat);
+  group.add(core);
+
+  // Orbit rings
+  const ring1 = new THREE.Mesh(
+    new THREE.TorusGeometry(2.9, 0.012, 8, 120),
+    new THREE.MeshBasicMaterial({ color: 0x2979ff, transparent: true, opacity: 0.65 })
+  );
+  ring1.rotation.x = Math.PI / 2.4;
+  scene.add(ring1);
+
+  const ring2 = new THREE.Mesh(
+    new THREE.TorusGeometry(3.4, 0.01, 8, 120),
+    new THREE.MeshBasicMaterial({ color: 0x00e5ff, transparent: true, opacity: 0.35 })
+  );
+  ring2.rotation.x = Math.PI / 3.2;
+  ring2.rotation.y = 0.6;
+  scene.add(ring2);
+
+  // Particle starfield
+  const starCount = 700;
+  const positions = new Float32Array(starCount * 3);
+  for (let i = 0; i < starCount * 3; i += 3) {
+    positions[i] = (Math.random() - 0.5) * 26;
+    positions[i + 1] = (Math.random() - 0.5) * 26;
+    positions[i + 2] = (Math.random() - 0.5) * 26;
+  }
+  const starGeo = new THREE.BufferGeometry();
+  starGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  const starMat = new THREE.PointsMaterial({
+    color: 0x8be9ff,
+    size: 0.05,
+    transparent: true,
+    opacity: 0.8,
+  });
+  const stars = new THREE.Points(starGeo, starMat);
+  scene.add(stars);
+
+  // Mouse / touch parallax
+  let mx = 0, my = 0;
+  window.addEventListener('pointermove', (e) => {
+    mx = (e.clientX / window.innerWidth - 0.5) * 2;
+    my = (e.clientY / window.innerHeight - 0.5) * 2;
+  });
+
+  // Card 3D tilt
+  const tiltCard = document.getElementById('tilt-card');
+  window.addEventListener('pointermove', (e) => {
+    const rx = ((e.clientY / window.innerHeight) - 0.5) * -8;
+    const ry = ((e.clientX / window.innerWidth) - 0.5) * 10;
+    tiltCard.style.transform = `rotateX(${rx}deg) rotateY(${ry}deg)`;
+  });
+
+  // Animation loop
+  const clock = new THREE.Clock();
+  function animate() {
+    requestAnimationFrame(animate);
+    const t = clock.getElapsedTime();
+
+    ico.rotation.y = t * 0.35;
+    ico.rotation.x = t * 0.18;
+    octa.rotation.y = -t * 0.65;
+    octa.rotation.z = t * 0.3;
+
+    const pulse = 1 + Math.sin(t * 3.2) * 0.12;
+    core.scale.set(pulse, pulse, pulse);
+
+    ring1.rotation.z = t * 0.25;
+    ring2.rotation.z = -t * 0.18;
+    stars.rotation.y = t * 0.03;
+
+    group.position.x = mx * 0.35;
+    group.position.y = -my * 0.25;
+
+    camera.position.x += (mx * 0.55 - camera.position.x) * 0.05;
+    camera.position.y += (-my * 0.45 - camera.position.y) * 0.05;
+    camera.lookAt(0, 0, 0);
+
+    renderer.render(scene, camera);
+  }
+  animate();
+
+  window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+
+  // Telegram WebApp init
+  if (window.Telegram && window.Telegram.WebApp) {
+    try {
+      window.Telegram.WebApp.ready();
+      window.Telegram.WebApp.expand();
+    } catch (_) {}
+  }
+
+  /* ---------- Extractor UI ---------- */
+  const urlInput = document.getElementById('url-input');
+  const scanBtn = document.getElementById('scan-btn');
+  const resultCard = document.getElementById('result');
+  const resUrl = document.getElementById('res-url');
+  const resStatus = document.getElementById('res-status');
+  const resStats = document.getElementById('res-stats');
+  const resFiles = document.getElementById('res-files');
+
+  let lastPayload = null;
+
+  function downloadText(filename, text) {
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  scanBtn.addEventListener('click', async () => {
+    const url = urlInput.value.trim();
+    if (!url) {
+      urlInput.focus();
+      return;
+    }
+    scanBtn.disabled = true;
+    scanBtn.innerHTML = '<span class="spinner"></span> Scanning';
+    resultCard.classList.remove('show');
+
+    try {
+      const r = await fetch('/api/extract', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url }),
+      });
+      const data = await r.json();
+      if (!r.ok || !data.ok) {
+        throw new Error(data.error || 'Extraction failed');
+      }
+      lastPayload = data;
+
+      resUrl.textContent = data.finalUrl || url;
+      resStatus.textContent = `HTTP ${data.status}`;
+      resStats.innerHTML = `
+        <div>Title: <b>${escapeHtml((data.info.title || '—').slice(0, 42))}</b></div>
+        <div>Size: <b>${data.size}</b></div>
+        <div>Scripts: <b>${data.counts.inlineScripts}</b> (${data.counts.minified} min)</div>
+        <div>Styles: <b>${data.counts.inlineStyles}</b></div>
+        <div>Code blocks: <b>${data.counts.codeBlocks}</b></div>
+        <div>Links: <b>${data.counts.linkedScripts + data.counts.linkedStyles}</b></div>
+        <div>Frameworks: <b>${escapeHtml((data.info.frameworks || []).join(', ') || 'None')}</b></div>
+        <div>Verdict: <b>${data.obf.suspicious ? '⚠️ Obfuscated' : '✅ Clean'}</b></div>
+      `;
+
+      resFiles.innerHTML = '';
+      const files = [
+        ['📄 HTML', filenameFor(data.finalUrl, 'html', 'beautified'), data.files.beautifiedHtml],
+        ['📜 JS', filenameFor(data.finalUrl, 'js', 'scripts'), data.files.beautifiedScripts],
+        ['🎨 CSS', filenameFor(data.finalUrl, 'css', 'styles'), data.files.beautifiedStyles],
+        ['🧩 Blocks', filenameFor(data.finalUrl, 'txt', 'code-blocks'), data.files.codeBlocks],
+        ['🔗 URLs', filenameFor(data.finalUrl, 'txt', 'urls'), data.files.urls],
+      ];
+      for (const [label, fname, content] of files) {
+        if (!content) continue;
+        const btn = document.createElement('button');
+        btn.className = 'file-btn';
+        btn.textContent = `${label} · ${fname}`;
+        btn.addEventListener('click', () => downloadText(fname, content));
+        resFiles.appendChild(btn);
+      }
+
+      resultCard.classList.add('show');
+    } catch (err) {
+      resUrl.textContent = 'Error';
+      resStatus.textContent = '❌';
+      resStats.innerHTML = `<div style="grid-column:1/-1">${escapeHtml(err.message || 'Failed to fetch')}</div>`;
+      resFiles.innerHTML = '';
+      resultCard.classList.add('show');
+    } finally {
+      scanBtn.disabled = false;
+      scanBtn.textContent = '⚡ Scan';
+    }
+  });
+
+  function escapeHtml(s) {
+    return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function filenameFor(urlStr, ext, suffix) {
+    try {
+      const u = new URL(urlStr);
+      const host = u.hostname.replace(/^www\./, '');
+      const p = u.pathname.replace(/\/+$/, '').replace(/[^a-z0-9]+/gi, '-').replace(/^-+|-+$/g, '').slice(0, 35);
+      const base = [host, p].filter(Boolean).join('-').slice(0, 55);
+      return `${base || 'page'}-${suffix}.${ext}`;
+    } catch {
+      return `page-${suffix}.${ext}`;
+    }
+  }
+})();
+</script>
+</body>
+</html>
