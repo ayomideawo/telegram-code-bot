@@ -1,6 +1,13 @@
 import 'dotenv/config';
 import express from 'express';
-import { Bot, InputFile, webhookCallback, GrammyError, HttpError } from 'grammy';
+import {
+  Bot,
+  InputFile,
+  InlineKeyboard,
+  webhookCallback,
+  GrammyError,
+  HttpError,
+} from 'grammy';
 import {
   extractFirstUrl,
   validateUrl,
@@ -9,7 +16,6 @@ import {
   combineScripts,
   combineStyles,
   combineCodeBlocks,
-  formatSummary,
   formatBytes,
   filenameFromUrl,
   guessExtension,
@@ -40,16 +46,121 @@ const ALLOWED_USERS = process.env.ALLOWED_USERS
     )
   : null;
 
+// ---- Force-join channel config ----
+const CHANNEL_USERNAME = (process.env.CHANNEL_USERNAME || 'Xitexee').replace(/^@/, '');
+const CHANNEL_URL = process.env.CHANNEL_URL || `https://t.me/${CHANNEL_USERNAME}`;
+const CHANNEL_ID = process.env.CHANNEL_ID || `@${CHANNEL_USERNAME}`;
+const REQUIRE_JOIN = String(process.env.REQUIRE_JOIN ?? 'true').toLowerCase() !== 'false';
+
 if (!BOT_TOKEN) {
-  console.error('❌ TELEGRAM_BOT_TOKEN is required in .env');
+  console.error('❌ TELEGRAM_BOT_TOKEN is required');
   process.exit(1);
 }
 
 const bot = new Bot(BOT_TOKEN);
 
 /* ============================================================
-   Tiny helpers
+   Style / branding
    ============================================================ */
+
+const BRAND = {
+  name: 'Xitexe Extractor',
+  emoji: '🎬',
+  footer: `\n\n━━━━━━━━━━━━━━\n📢 <a href="${CHANNEL_URL}">@${CHANNEL_USERNAME}</a>`,
+};
+
+const TEXTS = {
+  start: `${BRAND.emoji} <b>${BRAND.name}</b>
+
+🔗 <b>Paste any website link</b> and I'll pull the code out of it.
+
+<b>What you get:</b>
+▫️ 📄 Full HTML source
+▫️ 📜 Inline JavaScript
+▫️ 🎨 Inline CSS
+▫️ 🧩 Code blocks
+▫️ 🔗 Linked CSS/JS list
+
+Just send a link to begin.${BRAND.footer}`,
+
+  needUrl: `🔗 <b>Send me a website link</b>
+
+Example: <code>https://example.com</code>${BRAND.footer}`,
+
+  gate: `🔒 <b>Channel required</b>
+
+To use <b>${BRAND.name}</b>, please join our channel first:
+
+📢 <b>@${CHANNEL_USERNAME}</b>
+
+Tap <b>Join Channel</b> below, then tap <b>I've joined — Verify</b>.`,
+
+  verifying: `🔍 <b>Fetching page...</b>`,
+
+  verified: `✅ <b>Verified!</b>
+
+You can now paste any website link to extract its code.${BRAND.footer}`,
+};
+
+/* ============================================================
+   Helpers
+   ============================================================ */
+
+const joinCache = new Map();
+const JOIN_CACHE_TTL = 60 * 1000;
+
+async function checkMembership(ctx) {
+  const userId = ctx.from?.id;
+  if (!userId) return { ok: false };
+
+  const cached = joinCache.get(userId);
+  if (cached && Date.now() - cached.ts < JOIN_CACHE_TTL) {
+    return { ok: cached.ok };
+  }
+
+  try {
+    const member = await ctx.api.getChatMember(CHANNEL_ID, userId);
+    const ok =
+      ['creator', 'administrator', 'member'].includes(member.status) ||
+      (member.status === 'restricted' && member.is_member === true);
+    joinCache.set(userId, { ok, ts: Date.now() });
+    return { ok };
+  } catch (err) {
+    const desc = String(err?.description || err?.message || '').toLowerCase();
+    console.warn(`⚠️ getChatMember failed (${CHANNEL_ID}): ${desc}`);
+
+    // Bot lacks admin rights / channel misconfigured → fail open so bot still works
+    if (
+      desc.includes('chat_admin_required') ||
+      desc.includes('chat not found') ||
+      desc.includes('not enough rights')
+    ) {
+      return { ok: true };
+    }
+
+    // User genuinely not found in channel → fail closed
+    if (desc.includes('member not found') || desc.includes('user not found')) {
+      joinCache.set(userId, { ok: false, ts: Date.now() });
+      return { ok: false };
+    }
+
+    // Any other error (network etc.) → fail open to avoid blocking everyone
+    return { ok: true };
+  }
+}
+
+async function sendJoinGate(ctx) {
+  const kb = new InlineKeyboard()
+    .url(`📢 Join @${CHANNEL_USERNAME}`, CHANNEL_URL)
+    .row()
+    .text('✅ I have joined — Verify', 'verify_join');
+
+  await ctx.reply(TEXTS.gate, {
+    parse_mode: 'HTML',
+    reply_markup: kb,
+    disable_web_page_preview: true,
+  });
+}
 
 const rateLimits = new Map();
 const RATE_LIMIT_MS = 8000;
@@ -82,34 +193,86 @@ async function sendFile(ctx, buffer, filename, caption) {
   });
 }
 
+function escapeHtml(s) {
+  return String(s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
 /* ============================================================
-   Start message (no commands listed)
+   Gate middleware
    ============================================================ */
 
-bot.command('start', async (ctx) => {
-  await ctx.reply(
-    `🔗 Paste any website link and I will extract its code.`
-  );
+bot.use(async (ctx, next) => {
+  // Never block callbacks (verify button) or non-private chats
+  if (ctx.callbackQuery) return next();
+  if (ctx.chat?.type !== 'private') return next();
+  if (!REQUIRE_JOIN) return next();
+
+  const userId = ctx.from?.id;
+  if (!userId) return next();
+
+  // Whitelisted users bypass the gate
+  if (ALLOWED_USERS && ALLOWED_USERS.has(userId)) return next();
+
+  const { ok } = await checkMembership(ctx);
+  if (ok) return next();
+
+  await sendJoinGate(ctx);
 });
 
 /* ============================================================
-   Message handler — URL only
+   Verify button
+   ============================================================ */
+
+bot.callbackQuery('verify_join', async (ctx) => {
+  const userId = ctx.from?.id;
+  if (userId) joinCache.delete(userId);
+
+  const { ok } = await checkMembership(ctx);
+
+  if (ok) {
+    await ctx.answerCallbackQuery({ text: '✅ Verified!', show_alert: false });
+    await ctx
+      .editMessageText(TEXTS.verified, {
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+      })
+      .catch(() => {});
+  } else {
+    await ctx.answerCallbackQuery({
+      text: `❌ You haven't joined @${CHANNEL_USERNAME} yet. Please join first.`,
+      show_alert: true,
+    });
+  }
+});
+
+/* ============================================================
+   Commands
+   ============================================================ */
+
+bot.command('start', async (ctx) => {
+  await ctx.reply(TEXTS.start, {
+    parse_mode: 'HTML',
+    disable_web_page_preview: true,
+  });
+});
+
+/* ============================================================
+   Message handler
    ============================================================ */
 
 bot.on('message:text', async (ctx) => {
   const text = ctx.message.text.trim();
   if (text.startsWith('/')) return;
 
-  if (ALLOWED_USERS && !ALLOWED_USERS.has(ctx.from.id)) {
-    await ctx.reply('⛔ You are not authorized to use this bot.');
-    return;
-  }
-
   const url = extractFirstUrl(text);
   if (!url) {
-    await ctx.reply(
-      `🔗 Please paste a website link (e.g. https://example.com) to extract its code.`
-    );
+    await ctx.reply(TEXTS.needUrl, {
+      parse_mode: 'HTML',
+      disable_web_page_preview: true,
+    });
     return;
   }
 
@@ -131,23 +294,28 @@ async function handleUrl(ctx, urlStr) {
     return;
   }
 
-  const statusMsg = await ctx.reply('⏳ Fetching...');
+  const statusMsg = await ctx.reply(TEXTS.verifying, {
+    parse_mode: 'HTML',
+    disable_web_page_preview: true,
+  });
 
   try {
     const validation = validateUrl(urlStr);
     if (!validation.ok) {
-      await editOrReply(ctx, statusMsg, `❌ ${validation.reason}`);
+      await editOrReply(ctx, statusMsg, `❌ <b>${validation.reason}</b>`);
       return;
     }
 
-    await editOrReply(ctx, statusMsg, '⏳ Fetching page...');
-    const page = await fetchPage(urlStr, { timeoutMs: TIMEOUT_MS, maxBytes: MAX_BYTES });
+    const page = await fetchPage(urlStr, {
+      timeoutMs: TIMEOUT_MS,
+      maxBytes: MAX_BYTES,
+    });
 
     if (!page.ok) {
       await editOrReply(
         ctx,
         statusMsg,
-        `❌ Server responded with <code>${page.status} ${page.statusText}</code>`
+        `❌ <b>Site returned</b> <code>${page.status} ${page.statusText}</code>`
       );
       return;
     }
@@ -158,7 +326,7 @@ async function handleUrl(ctx, urlStr) {
       ctLower.includes('xml') ||
       /^\s*<(!doctype|html)/i.test(page.text);
 
-    /* ----- Non-HTML branch ----- */
+    /* ----- Non-HTML ----- */
     if (!isHtml) {
       const isBinary =
         ctLower.startsWith('image/') ||
@@ -169,7 +337,7 @@ async function handleUrl(ctx, urlStr) {
         await editOrReply(
           ctx,
           statusMsg,
-          `❌ That URL points to a <b>${ctLower.split('/')[0]}</b> file.\nI can only extract code from text / HTML pages.`
+          `❌ <b>That link points to a ${ctLower.split('/')[0]} file.</b>\n\nI only extract code from HTML / text pages.`
         );
         return;
       }
@@ -177,7 +345,7 @@ async function handleUrl(ctx, urlStr) {
       await editOrReply(
         ctx,
         statusMsg,
-        `📄 <b>Fetched non-HTML content</b>\n• Type: <code>${page.contentType || 'unknown'}</code>\n• Size: <code>${formatBytes(page.sizeBytes)}</code>`
+        `📄 <b>Fetched non-HTML content</b>\n\n▫️ Type: <code>${escapeHtml(page.contentType || 'unknown')}</code>\n▫️ Size: <code>${formatBytes(page.sizeBytes)}</code>`
       );
 
       const ext = guessExtension(page.contentType);
@@ -190,46 +358,58 @@ async function handleUrl(ctx, urlStr) {
       return;
     }
 
-    /* ----- HTML branch ----- */
+    /* ----- HTML ----- */
     const extracted = extractFromHtml(page.text, page.finalUrl);
+    const lines = page.text.split('\n').length;
 
-    const summary = formatSummary({ page, extracted });
+    const summary =
+      `✅ <b>Code Extracted</b>\n\n` +
+      `🌐 <code>${escapeHtml(page.finalUrl)}</code>\n\n` +
+      `📊 <b>Page</b>\n` +
+      `▫️ Status: <code>${page.status}</code>\n` +
+      `▫️ Size: <code>${formatBytes(page.sizeBytes)}</code>\n` +
+      `▫️ Lines: <code>${lines.toLocaleString()}</code>\n\n` +
+      `🔍 <b>Found</b>\n` +
+      `▫️ 📜 Scripts: <code>${extracted.inlineScripts.length}</code>\n` +
+      `▫️ 🎨 Styles: <code>${extracted.inlineStyles.length}</code>\n` +
+      `▫️ 🧩 Code blocks: <code>${extracted.codeBlocks.length}</code>\n` +
+      `▫️ 🔗 Linked CSS: <code>${extracted.linkedStyles.length}</code>\n` +
+      `▫️ 🔗 Linked JS: <code>${extracted.linkedScripts.length}</code>` +
+      BRAND.footer;
+
     await editOrReply(ctx, statusMsg, summary);
 
-    // HTML file
+    // 1. HTML file
     await sendFile(
       ctx,
       Buffer.from(page.text, 'utf8'),
       filenameFromUrl(page.finalUrl, 'html'),
-      `📄 Full HTML source — ${formatBytes(page.sizeBytes)}, ${page.text.split('\n').length.toLocaleString()} lines`
+      `📄 Full HTML source — ${formatBytes(page.sizeBytes)}, ${lines.toLocaleString()} lines`
     );
 
-    // Inline scripts
+    // 2. Inline scripts
     if (extracted.inlineScripts.length) {
-      const combined = combineScripts(extracted.inlineScripts);
       await sendFile(
         ctx,
-        Buffer.from(combined, 'utf8'),
+        Buffer.from(combineScripts(extracted.inlineScripts), 'utf8'),
         filenameFromUrl(page.finalUrl, 'js', 'inline-scripts'),
         `📜 ${extracted.inlineScripts.length} inline script(s)`
       );
     }
 
-    // Inline styles
+    // 3. Inline styles
     if (extracted.inlineStyles.length) {
-      const combined = combineStyles(extracted.inlineStyles);
       await sendFile(
         ctx,
-        Buffer.from(combined, 'utf8'),
+        Buffer.from(combineStyles(extracted.inlineStyles), 'utf8'),
         filenameFromUrl(page.finalUrl, 'css', 'inline-styles'),
         `🎨 ${extracted.inlineStyles.length} inline style(s)`
       );
     }
 
-    // Code blocks
+    // 4. Code blocks
     if (extracted.codeBlocks.length) {
       const combined = combineCodeBlocks(extracted.codeBlocks);
-
       if (combined.length <= 3800) {
         try {
           await ctx.reply(
@@ -249,27 +429,30 @@ async function handleUrl(ctx, urlStr) {
       }
     }
 
-    // Linked resources list
+    // 5. Linked resources list
     if (extracted.linkedStyles.length || extracted.linkedScripts.length) {
-      const lines = [];
+      const lines2 = [];
       if (extracted.linkedStyles.length) {
-        lines.push('<b>🎨 Linked CSS:</b>');
-        extracted.linkedStyles.slice(0, 10).forEach((l) => lines.push(`• <code>${escapeHtml(l)}</code>`));
+        lines2.push('<b>🎨 Linked CSS:</b>');
+        extracted.linkedStyles
+          .slice(0, 10)
+          .forEach((l) => lines2.push(`• <code>${escapeHtml(l)}</code>`));
         if (extracted.linkedStyles.length > 10) {
-          lines.push(`<i>... and ${extracted.linkedStyles.length - 10} more</i>`);
+          lines2.push(`<i>... and ${extracted.linkedStyles.length - 10} more</i>`);
         }
       }
       if (extracted.linkedScripts.length) {
-        if (lines.length) lines.push('');
-        lines.push('<b>📜 Linked JS:</b>');
-        extracted.linkedScripts.slice(0, 10).forEach((l) => lines.push(`• <code>${escapeHtml(l)}</code>`));
+        if (lines2.length) lines2.push('');
+        lines2.push('<b>📜 Linked JS:</b>');
+        extracted.linkedScripts
+          .slice(0, 10)
+          .forEach((l) => lines2.push(`• <code>${escapeHtml(l)}</code>`));
         if (extracted.linkedScripts.length > 10) {
-          lines.push(`<i>... and ${extracted.linkedScripts.length - 10} more</i>`);
+          lines2.push(`<i>... and ${extracted.linkedScripts.length - 10} more</i>`);
         }
       }
-
-      if (lines.length) {
-        await ctx.reply(lines.join('\n'), {
+      if (lines2.length) {
+        await ctx.reply(lines2.join('\n'), {
           parse_mode: 'HTML',
           disable_web_page_preview: true,
         });
@@ -277,15 +460,12 @@ async function handleUrl(ctx, urlStr) {
     }
   } catch (err) {
     console.error('handleUrl error:', err);
-    await editOrReply(ctx, statusMsg, `❌ ${friendlyError(err)}`);
+    await editOrReply(
+      ctx,
+      statusMsg,
+      `❌ <b>Couldn't fetch that link</b>\n\n${escapeHtml(friendlyError(err))}`
+    );
   }
-}
-
-function escapeHtml(s) {
-  return String(s || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
 }
 
 /* ============================================================
@@ -313,7 +493,7 @@ async function main() {
     app.use(express.json({ limit: '1mb' }));
 
     app.get('/', (_req, res) =>
-      res.type('text').send('Telegram Code Extractor Bot is running ✅')
+      res.type('text').send('Xitexe Extractor Bot is running ✅')
     );
     app.get('/health', (_req, res) =>
       res.json({ ok: true, timestamp: new Date().toISOString() })
@@ -325,9 +505,12 @@ async function main() {
     await bot.api.setMyCommands([]).catch(() => {});
     await bot.api.setWebhook(WEBHOOK_URL, {
       drop_pending_updates: true,
-      allowed_updates: ['message'],
+      allowed_updates: ['message', 'callback_query'],
     });
     console.log(`📡 Webhook set: ${WEBHOOK_URL}`);
+    console.log(
+      `🔒 Force-join: ${REQUIRE_JOIN ? 'ON' : 'OFF'} → ${CHANNEL_ID}`
+    );
 
     app.listen(PORT, () => {
       console.log(`🚀 Server listening on port ${PORT}`);
@@ -338,7 +521,7 @@ async function main() {
     await bot.api.deleteWebhook({ drop_pending_updates: true });
     await bot.start({
       drop_pending_updates: true,
-      allowed_updates: ['message'],
+      allowed_updates: ['message', 'callback_query'],
     });
   }
 }
