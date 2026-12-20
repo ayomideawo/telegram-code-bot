@@ -61,8 +61,10 @@ export async function fetchPage(urlStr, { timeoutMs = 30000, maxBytes = 5 * 1024
     const response = await fetch(urlStr, {
       headers: {
         'user-agent':
-          'Mozilla/5.0 (compatible; CodeExtractorBot/1.0; +https://github.com/)',
-        accept: '*/*',
+          'Mozilla/5.0 (compatible; FetchBot/2.0; +https://t.me/Xitexee)',
+        accept:
+          'text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,*/*;q=0.7',
+        'accept-language': 'en-US,en;q=0.9',
       },
       redirect: 'follow',
       signal: controller.signal,
@@ -73,12 +75,9 @@ export async function fetchPage(urlStr, { timeoutMs = 30000, maxBytes = 5 * 1024
 
     const declared = Number(response.headers.get('content-length') || 0);
     if (declared && declared > maxBytes) {
-      throw new Error(
-        `Response too large (${formatBytes(declared)} > ${formatBytes(maxBytes)})`
-      );
+      throw new Error(`Response too large (${formatBytes(declared)} > ${formatBytes(maxBytes)})`);
     }
 
-    // Stream-read with a hard cap
     const reader = response.body.getReader();
     const chunks = [];
     let total = 0;
@@ -89,9 +88,7 @@ export async function fetchPage(urlStr, { timeoutMs = 30000, maxBytes = 5 * 1024
       total += value.length;
       if (total > maxBytes) {
         await reader.cancel().catch(() => {});
-        throw new Error(
-          `Response too large (exceeded ${formatBytes(maxBytes)} limit)`
-        );
+        throw new Error(`Response too large (exceeded ${formatBytes(maxBytes)} limit)`);
       }
       chunks.push(value);
     }
@@ -113,13 +110,17 @@ export async function fetchPage(urlStr, { timeoutMs = 30000, maxBytes = 5 * 1024
   }
 }
 
+/* ============================================================
+   HTML extraction (raw)
+   ============================================================ */
+
 export function extractFromHtml(html, baseUrl) {
   const $ = cheerio.load(html);
 
   const inlineScripts = [];
   $('script').each((_i, el) => {
     const src = $(el).attr('src');
-    if (src) return; // linked, handled separately
+    if (src) return;
     const content = ($(el).html() || '').trim();
     if (content) inlineScripts.push(content);
   });
@@ -134,13 +135,8 @@ export function extractFromHtml(html, baseUrl) {
   $('pre').each((_i, el) => {
     const codeEl = $(el).find('code').first();
     const content = codeEl.length ? codeEl.text() : $(el).text();
-    const cls = (
-      (codeEl.attr('class') || '') +
-      ' ' +
-      ($(el).attr('class') || '')
-    ).toLowerCase();
-    const langMatch =
-      cls.match(/language-([\w-]+)/) || cls.match(/lang-([\w-]+)/);
+    const cls = ((codeEl.attr('class') || '') + ' ' + ($(el).attr('class') || '')).toLowerCase();
+    const langMatch = cls.match(/language-([\w-]+)/) || cls.match(/lang-([\w-]+)/);
     if (content.trim()) {
       codeBlocks.push({
         lang: langMatch ? langMatch[1] : 'plaintext',
@@ -172,65 +168,148 @@ function resolveUrl(href, base) {
   }
 }
 
+/* ============================================================
+   Page analysis (FETCH v2.0 core)
+   ============================================================ */
+
+export function analyzePage(html) {
+  const $ = cheerio.load(html);
+
+  const title = $('title').first().text().trim() || null;
+  const description = $('meta[name="description"]').attr('content')?.trim() || null;
+  const generator = $('meta[name="generator"]').attr('content')?.trim() || null;
+  const ogTitle = $('meta[property="og:title"]').attr('content')?.trim() || null;
+  const ogImage = $('meta[property="og:image"]').attr('content')?.trim() || null;
+  const language = $('html').attr('lang')?.trim() || null;
+  const viewport = $('meta[name="viewport"]').attr('content')?.trim() || null;
+  const favicon = $('link[rel="icon"], link[rel="shortcut icon"]').first().attr('href') || null;
+
+  return {
+    title,
+    description,
+    generator,
+    ogTitle,
+    ogImage,
+    language,
+    viewport,
+    favicon,
+    frameworks: detectFrameworks(html),
+  };
+}
+
+export function detectFrameworks(html) {
+  const found = [];
+  const h = html.toLowerCase();
+
+  const checks = [
+    ['React', ['data-reactroot', '__react', 'react.development.js', 'react.production.min.js', 'react-dom']],
+    ['Next.js', ['__next_data__', '/_next/']],
+    ['Vue', ['__vue__', 'vue.min.js', 'vue@', 'data-v-']],
+    ['Nuxt', ['__nuxt__', '/_nuxt/']],
+    ['Angular', ['ng-version', 'ng-app', 'angular.min.js']],
+    ['Svelte', ['__svelte', 'sveltekit']],
+    ['Tailwind', ['cdn.tailwindcss.com', 'tailwindcss']],
+    ['Bootstrap', ['bootstrap.min.css', 'bootstrap.min.js', 'bootstrap.css']],
+    ['jQuery', ['jquery.min.js', 'jquery.js', 'code.jquery.com']],
+    ['WordPress', ['wp-content', 'wp-json', 'wp-includes']],
+    ['Webflow', ['webflow.css', 'webflow.js', 'data-wf-page']],
+    ['Wix', ['wix.com', 'wixsite']],
+    ['Squarespace', ['squarespace']],
+    ['Astro', ['astro-island']],
+    ['Shopify', ['cdn.shopify.com', 'shopify']],
+    ['Cloudflare', ['cdn-cgi', 'cloudflare']],
+  ];
+
+  for (const [name, signals] of checks) {
+    if (signals.some((s) => h.includes(s))) found.push(name);
+  }
+
+  return found;
+}
+
+export function analyzeObfuscation(jsCode) {
+  const text = String(jsCode || '');
+
+  const base64Count = (text.match(/[A-Za-z0-9+/]{30,}={0,2}/g) || []).length;
+  const hexCount = (text.match(/\\x[0-9a-fA-F]{2}/g) || []).length;
+  const unicodeCount = (text.match(/\\u[0-9a-fA-F]{4}/g) || []).length;
+  const hasObfuscatorIo = /_0x[0-9a-f]{4,}/i.test(text);
+  const evalCount = (text.match(/\beval\s*\(/g) || []).length;
+  const debuggerCount = (text.match(/\bdebugger\b/g) || []).length;
+  const fromCharCodeCount = (text.match(/String\.fromCharCode\s*\(/g) || []).length;
+
+  return {
+    base64Count,
+    hexCount,
+    unicodeCount,
+    hasObfuscatorIo,
+    evalCount,
+    debuggerCount,
+    fromCharCodeCount,
+    suspicious:
+      base64Count + hexCount + unicodeCount + evalCount + debuggerCount > 5 ||
+      hasObfuscatorIo,
+  };
+}
+
+export function isMinified(jsCode) {
+  if (!jsCode || jsCode.length < 100) return false;
+  const lines = jsCode.split('\n').length;
+  const avgLineLen = jsCode.length / lines;
+  return avgLineLen > 200 || (lines <= 3 && jsCode.length > 500);
+}
+
+export function extractAllUrls(html, baseUrl) {
+  const $ = cheerio.load(html);
+  const urls = new Set();
+
+  $('[href]').each((_i, el) => {
+    const h = $(el).attr('href');
+    if (
+      h &&
+      !h.startsWith('#') &&
+      !h.startsWith('javascript:') &&
+      !h.startsWith('mailto:') &&
+      !h.startsWith('tel:')
+    ) {
+      try { urls.add(new URL(h, baseUrl).href); } catch {}
+    }
+  });
+  $('[src]').each((_i, el) => {
+    const s = $(el).attr('src');
+    if (s) {
+      try { urls.add(new URL(s, baseUrl).href); } catch {}
+    }
+  });
+  $('link[href]').each((_i, el) => {
+    const h = $(el).attr('href');
+    if (h) {
+      try { urls.add(new URL(h, baseUrl).href); } catch {}
+    }
+  });
+
+  return Array.from(urls);
+}
+
+/* ============================================================
+   Combine / format helpers
+   ============================================================ */
+
 export function combineScripts(scripts) {
   if (!scripts.length) return null;
-  return scripts
-    .map(
-      (s, i) =>
-        `/* ============= Inline script #${i + 1} ============= */\n\n${s}`
-    )
-    .join('\n\n');
+  return scripts.map((s, i) => `/* ============= Inline script #${i + 1} ============= */\n\n${s}`).join('\n\n');
 }
 
 export function combineStyles(styles) {
   if (!styles.length) return null;
-  return styles
-    .map(
-      (s, i) =>
-        `/* ============= Inline style #${i + 1} ============= */\n\n${s}`
-    )
-    .join('\n\n');
+  return styles.map((s, i) => `/* ============= Inline style #${i + 1} ============= */\n\n${s}`).join('\n\n');
 }
 
 export function combineCodeBlocks(blocks) {
   if (!blocks.length) return null;
   return blocks
-    .map(
-      (b, i) =>
-        `/* ============= Code block #${i + 1} (${b.lang}) ============= */\n\n${b.content}`
-    )
+    .map((b, i) => `/* ============= Code block #${i + 1} (${b.lang}) ============= */\n\n${b.content}`)
     .join('\n\n');
-}
-
-export function formatSummary({ page, extracted }) {
-  const esc = (s) =>
-    String(s || '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
-
-  const lines = page.text.split('\n').length;
-
-  const parts = [];
-  parts.push(`✅ <b>Fetched</b> <code>${esc(page.finalUrl)}</code>`);
-  parts.push('');
-  parts.push(`📊 <b>Page stats</b>`);
-  parts.push(`• Status: <code>${page.status}</code>`);
-  parts.push(`• Type: <code>${esc(page.contentType || 'unknown')}</code>`);
-  parts.push(`• Size: <code>${formatBytes(page.sizeBytes)}</code>`);
-  parts.push(`• Lines: <code>${lines.toLocaleString()}</code>`);
-  parts.push('');
-
-  if (extracted) {
-    parts.push(`🔍 <b>Extracted</b>`);
-    parts.push(`• Inline scripts: <code>${extracted.inlineScripts.length}</code>`);
-    parts.push(`• Inline styles: <code>${extracted.inlineStyles.length}</code>`);
-    parts.push(`• Code blocks: <code>${extracted.codeBlocks.length}</code>`);
-    parts.push(`• Linked CSS: <code>${extracted.linkedStyles.length}</code>`);
-    parts.push(`• Linked JS: <code>${extracted.linkedScripts.length}</code>`);
-  }
-
-  return parts.join('\n');
 }
 
 export function formatBytes(bytes) {
@@ -279,8 +358,6 @@ export function friendlyError(err) {
   if (msg.includes('ssl') || msg.includes('certificate')) {
     return 'SSL certificate error on that site.';
   }
-  if (msg.includes('too large')) {
-    return err.message;
-  }
+  if (msg.includes('too large')) return err.message;
   return err?.message || 'Unknown error';
 }
