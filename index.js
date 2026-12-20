@@ -1,4 +1,7 @@
 import 'dotenv/config';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import {
   Bot,
@@ -24,6 +27,7 @@ import {
   guessExtension,
   friendlyError,
 } from './extractor.js';
+import { generate3dGif } from './gif3d.js';
 
 /* ============================================================
    Beautify helpers (CommonJS default import fix)
@@ -32,6 +36,8 @@ import {
 const beautifyJs = beautify.js;
 const beautifyCss = beautify.css;
 const beautifyHtml = beautify.html;
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 /* ============================================================
    Config
@@ -43,6 +49,9 @@ const WEBHOOK_URL =
   process.env.WEBHOOK_URL ||
   (process.env.RENDER_EXTERNAL_URL ? `${process.env.RENDER_EXTERNAL_URL}/webhook` : '');
 const USE_WEBHOOK = Boolean(WEBHOOK_URL);
+const PUBLIC_URL =
+  process.env.RENDER_EXTERNAL_URL ||
+  (WEBHOOK_URL ? new URL(WEBHOOK_URL).origin : `http://localhost:${PORT}`);
 
 const MAX_BYTES = Number(process.env.MAX_HTML_MB || 5) * 1024 * 1024;
 const TIMEOUT_MS = Number(process.env.FETCH_TIMEOUT_SEC || 30) * 1000;
@@ -85,6 +94,18 @@ let channelChatId = null;
 let botUsername = null;
 
 /* ============================================================
+   3D GIF asset (generated once at boot)
+   ============================================================ */
+
+let ANIMATION_3D = null;
+try {
+  ANIMATION_3D = generate3dGif();
+  console.log(`🧊 3D animation generated (${formatBytes(ANIMATION_3D.length)})`);
+} catch (err) {
+  console.warn('⚠️ Failed to generate 3D GIF:', err?.message || err);
+}
+
+/* ============================================================
    Branding
    ============================================================ */
 
@@ -92,7 +113,7 @@ const FOOTER = `\n\n━━━━━━━━━━━━━━\n🛰️ <b>${BRA
 
 const TEXTS = {
   start: `🛰️ <b>${BRAND_NAME}</b>
-<i>scrape &amp; deobfuscate</i>
+<i>3D scrape &amp; deobfuscate</i>
 
 Paste any website link and I'll return:
 ▫️ 📄 Beautified HTML
@@ -115,10 +136,22 @@ Paste any website link and I'll return:
    Keyboards
    ============================================================ */
 
+function add3dButton(kb) {
+  if (!PUBLIC_URL || !PUBLIC_URL.startsWith('https://')) return kb;
+  const row = kb.row();
+  if (typeof row.webApp === 'function') {
+    row.webApp('🧊 3D Scanner', PUBLIC_URL);
+  } else {
+    row.url('🧊 3D Scanner', PUBLIC_URL);
+  }
+  return kb;
+}
+
 function buildStartKeyboard() {
   const kb = new InlineKeyboard();
   kb.url(`📢 @${CHANNEL_USERNAME}`, CHANNEL_URL);
   if (WA_OWNER_URL) kb.url('💬 WhatsApp Owner', WA_OWNER_URL);
+  add3dButton(kb);
   return kb;
 }
 function buildGateKeyboard() {
@@ -133,6 +166,7 @@ function buildContactKeyboard() {
   const kb = new InlineKeyboard();
   if (WA_OWNER_URL) kb.url('💬 WhatsApp Owner', WA_OWNER_URL);
   kb.url(`📢 @${CHANNEL_USERNAME}`, CHANNEL_URL);
+  add3dButton(kb);
   return kb;
 }
 function buildUseBotKeyboard() {
@@ -365,6 +399,19 @@ bot.callbackQuery('verify_join', async (ctx) => {
    ============================================================ */
 
 bot.command('start', async (ctx) => {
+  if (ANIMATION_3D) {
+    try {
+      await ctx.replyWithAnimation(new InputFile(ANIMATION_3D, 'fetch-3d.gif'), {
+        caption: TEXTS.start,
+        parse_mode: 'HTML',
+        reply_markup: buildStartKeyboard(),
+      });
+      return;
+    } catch (err) {
+      console.warn('⚠️ 3D animation send failed, falling back to text:', err?.message || err);
+    }
+  }
+
   await ctx.reply(TEXTS.start, {
     parse_mode: 'HTML',
     disable_web_page_preview: true,
@@ -438,7 +485,6 @@ async function handleUrl(ctx, urlStr) {
       ctLower.includes('xml') ||
       /^\s*<(!doctype|html)/i.test(page.text);
 
-    /* ----- Non-HTML (JSON / plain) ----- */
     if (!isHtml) {
       const isBinary =
         ctLower.startsWith('image/') ||
@@ -472,7 +518,6 @@ async function handleUrl(ctx, urlStr) {
       return;
     }
 
-    /* ----- HTML: analyze + beautify ----- */
     await editOrReply(ctx, statusMsg, '🔧 <b>Analyzing &amp; beautifying…</b>');
 
     const rawExtracted = extractFromHtml(page.text, page.finalUrl);
@@ -569,8 +614,6 @@ async function handleUrl(ctx, urlStr) {
 
     await editOrReply(ctx, statusMsg, report, { reply_markup: buildContactKeyboard() });
 
-    /* ----- Send files ----- */
-
     await sendFile(
       ctx,
       Buffer.from(beautifiedHtml, 'utf8'),
@@ -665,15 +708,133 @@ async function resolveChannel() {
   }
 }
 
+function createWebApp() {
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '1mb' }));
+
+  const html3dPath = path.join(__dirname, '3d.html');
+
+  app.get('/', (_req, res) => {
+    if (fs.existsSync(html3dPath)) {
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      return res.sendFile(html3dPath);
+    }
+    return res.type('text').send(`${BRAND_NAME} Telegram bot is running ✅`);
+  });
+
+  app.get('/3d', (_req, res) => {
+    if (fs.existsSync(html3dPath)) return res.sendFile(html3dPath);
+    return res.redirect('/');
+  });
+
+  app.get('/3d.gif', (_req, res) => {
+    if (!ANIMATION_3D) return res.status(404).end();
+    res.setHeader('Content-Type', 'image/gif');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    return res.send(ANIMATION_3D);
+  });
+
+  app.get('/health', (_req, res) =>
+    res.json({
+      ok: true,
+      brand: BRAND_NAME,
+      animation3d: Boolean(ANIMATION_3D),
+      timestamp: new Date().toISOString(),
+    })
+  );
+
+  /* ----- 3D Web UI extraction API ----- */
+  app.post('/api/extract', async (req, res) => {
+    try {
+      const rawUrl = String(req.body?.url || '').trim();
+      const validation = validateUrl(rawUrl);
+      if (!validation.ok) {
+        return res.status(400).json({ ok: false, error: validation.reason });
+      }
+
+      const page = await fetchPage(rawUrl, { timeoutMs: TIMEOUT_MS, maxBytes: MAX_BYTES });
+      if (!page.ok) {
+        return res.status(502).json({
+          ok: false,
+          error: `Site returned HTTP ${page.status} ${page.statusText}`,
+        });
+      }
+
+      const ctLower = page.contentType.toLowerCase();
+      const isHtml =
+        ctLower.includes('html') ||
+        ctLower.includes('xml') ||
+        /^\s*<(!doctype|html)/i.test(page.text);
+
+      if (!isHtml) {
+        return res.json({
+          ok: true,
+          finalUrl: page.finalUrl,
+          status: page.status,
+          size: formatBytes(page.sizeBytes),
+          info: { title: 'Non-HTML content', frameworks: [] },
+          counts: { inlineScripts: 0, minified: 0, inlineStyles: 0, codeBlocks: 0, linkedScripts: 0, linkedStyles: 0 },
+          obf: { suspicious: false },
+          files: { rawText: page.text },
+        });
+      }
+
+      const extracted = extractFromHtml(page.text, page.finalUrl);
+      const info = analyzePage(page.text);
+      const allUrls = extractAllUrls(page.text, page.finalUrl);
+      const joinedJs = extracted.inlineScripts.join('\n\n');
+      const obf = analyzeObfuscation(joinedJs);
+      const minifiedCount = extracted.inlineScripts.filter(isMinified).length;
+
+      const beautifiedHtml = safeBeautifyHtml(page.text);
+      const beautifiedScripts = extracted.inlineScripts
+        .map((s, i) => `/* ===== Script #${i + 1} ===== */\n\n${safeBeautifyJs(s)}`)
+        .join('\n\n');
+      const beautifiedStyles = extracted.inlineStyles
+        .map((s, i) => `/* ===== Style #${i + 1} ===== */\n\n${safeBeautifyCss(s)}`)
+        .join('\n\n');
+
+      return res.json({
+        ok: true,
+        finalUrl: page.finalUrl,
+        status: page.status,
+        size: formatBytes(page.sizeBytes),
+        info,
+        counts: {
+          inlineScripts: extracted.inlineScripts.length,
+          minified: minifiedCount,
+          inlineStyles: extracted.inlineStyles.length,
+          codeBlocks: extracted.codeBlocks.length,
+          linkedScripts: extracted.linkedScripts.length,
+          linkedStyles: extracted.linkedStyles.length,
+        },
+        obf,
+        files: {
+          beautifiedHtml,
+          beautifiedScripts,
+          beautifiedStyles,
+          codeBlocks: extracted.codeBlocks.length ? combineCodeBlocks(extracted.codeBlocks) : '',
+          urls: allUrls.slice(0, 1000).join('\n'),
+        },
+      });
+    } catch (err) {
+      return res.status(500).json({ ok: false, error: friendlyError(err) });
+    }
+  });
+
+  app.use('/webhook', webhookCallback(bot, 'express'));
+
+  app.use((req, res) => res.status(404).json({ error: 'Not found' }));
+
+  return app;
+}
+
 async function main() {
   console.log(`🛰️ Starting ${BRAND_NAME} by ${BRAND_OWNER}...`);
 
   if (USE_WEBHOOK) {
-    const app = express();
-    app.use(express.json({ limit: '1mb' }));
-    app.get('/', (_req, res) => res.type('text').send(`${BRAND_NAME} Telegram bot is running ✅`));
-    app.get('/health', (_req, res) => res.json({ ok: true, timestamp: new Date().toISOString() }));
-    app.use('/webhook', webhookCallback(bot, 'express'));
+    const app = createWebApp();
 
     await bot.init();
     await resolveChannel();
@@ -683,10 +844,14 @@ async function main() {
       allowed_updates: ['message', 'callback_query', 'chat_member'],
     });
     console.log(`📡 Webhook set: ${WEBHOOK_URL}`);
+    console.log(`🧊 3D web UI: ${PUBLIC_URL}`);
     console.log(`🔒 Force-join: ${REQUIRE_JOIN ? 'ON' : 'OFF'} → ${CHANNEL_ID}`);
     if (WA_OWNER_URL) console.log(`💬 WhatsApp button → wa.me/${WA_OWNER_NUMBER}`);
     app.listen(PORT, () => console.log(`🚀 Server listening on port ${PORT}`));
   } else {
+    const app = createWebApp();
+    app.listen(PORT, () => console.log(`🚀 Web/3D server listening on http://localhost:${PORT}`));
+
     console.log('🤖 Starting bot in polling mode...');
     await bot.init().catch(() => {});
     await resolveChannel();
