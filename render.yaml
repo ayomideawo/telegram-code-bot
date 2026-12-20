@@ -8,6 +8,12 @@ services:
     envVars:
       - key: TELEGRAM_BOT_TOKEN
         sync: false
+      - key: CHANNEL_USERNAME
+        value: Xitexee
+      - key: CHANNEL_URL
+        value: https://t.me/Xitexee
+      - key: REQUIRE_JOIN
+        value: "true"
       - key: ALLOWED_USERS
         sync: false
       - key: MAX_HTML_MB
