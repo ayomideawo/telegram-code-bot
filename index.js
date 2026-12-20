@@ -8,7 +8,7 @@ import {
   GrammyError,
   HttpError,
 } from 'grammy';
-import { js as beautifyJs, css as beautifyCss, html as beautifyHtml } from 'js-beautify';
+import beautify from 'js-beautify';
 import {
   extractFirstUrl,
   validateUrl,
@@ -24,6 +24,14 @@ import {
   guessExtension,
   friendlyError,
 } from './extractor.js';
+
+/* ============================================================
+   Beautify helpers (CommonJS default import fix)
+   ============================================================ */
+
+const beautifyJs = beautify.js;
+const beautifyCss = beautify.css;
+const beautifyHtml = beautify.html;
 
 /* ============================================================
    Config
@@ -218,7 +226,7 @@ async function sendFile(ctx, buffer, filename, caption) {
 }
 
 /* ============================================================
-   Beautify + deobfuscate helpers
+   Safe beautify wrappers
    ============================================================ */
 
 function safeBeautifyJs(code) {
