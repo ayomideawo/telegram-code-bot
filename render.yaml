@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: telegram-code-bot
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: ALLOWED_USERS
+        sync: false
+      - key: MAX_HTML_MB
+        value: "5"
+      - key: FETCH_TIMEOUT_SEC
+        value: "30"
+      - key: NODE_VERSION
+        value: "20"
