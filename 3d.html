@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+    <!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
@@ -317,16 +317,16 @@
     <p>Join our channel and get your private access code from the bot before using the 3D Scanner.</p>
 
     <div class="step-list">
-      <div><span class="step-num">1</span> Join <b>@Xitexee</b> channel</div>
+      <div><span class="step-num">1</span> Join <b id="step-channel-name">@Xitexee</b> channel</div>
       <div><span class="step-num">2</span> Open the bot and tap <b>Get Website Code</b></div>
       <div><span class="step-num">3</span> Enter your private code below</div>
     </div>
 
     <div class="lock-actions">
-      <a class="btn secondary" href="https://t.me/Xitexee" target="_blank" rel="noopener">
-        📢 Join @Xitexee
+      <a class="btn secondary" id="join-channel-btn" href="https://t.me/Xitexee" target="_blank" rel="noopener">
+        📢 Join <span id="join-channel-label">@Xitexee</span>
       </a>
-      <a class="btn" href="https://t.me/XitexeExtractorbot?start=getcode" target="_blank" rel="noopener">
+      <a class="btn" id="open-bot-btn" href="#" target="_blank" rel="noopener">
         🤖 Open Bot for Private Code
       </a>
     </div>
@@ -345,8 +345,8 @@
     <div class="brand-left">
       <div class="logo">🛰️</div>
       <div>
-        <div class="title">FETCH v2.0</div>
-        <div class="subtitle">3D SCRAPE &amp; DEOBFUSCATE · by ayocodes</div>
+        <div class="title" id="brand-title">FETCH v2.0</div>
+        <div class="subtitle" id="brand-subtitle">3D SCRAPE &amp; DEOBFUSCATE · by ayocodes</div>
       </div>
     </div>
     <div class="badge" id="lock-badge">🔒 LOCKED</div>
@@ -372,8 +372,8 @@
     </div>
 
     <div class="footer-links">
-      <a href="https://t.me/Xitexee" target="_blank">📢 Channel</a>
-      <a href="https://t.me/XitexeExtractorbot" target="_blank">🤖 Bot</a>
+      <a id="footer-channel" href="https://t.me/Xitexee" target="_blank">📢 Channel</a>
+      <a id="footer-bot" href="#" target="_blank">🤖 Bot</a>
     </div>
   </div>
 </div>
@@ -500,6 +500,54 @@
   }
 
   /* ============================================================
+     Dynamic bot/channel links
+     ============================================================ */
+  const joinChannelBtn = document.getElementById('join-channel-btn');
+  const openBotBtn = document.getElementById('open-bot-btn');
+  const footerChannel = document.getElementById('footer-channel');
+  const footerBot = document.getElementById('footer-bot');
+  const stepChannelName = document.getElementById('step-channel-name');
+  const joinChannelLabel = document.getElementById('join-channel-label');
+  const brandTitle = document.getElementById('brand-title');
+  const brandSubtitle = document.getElementById('brand-subtitle');
+
+  async function loadConfig() {
+    try {
+      const r = await fetch('/api/config');
+      const cfg = await r.json();
+      if (!cfg || !cfg.ok) return;
+
+      if (cfg.channelUsername) {
+        const ch = '@' + cfg.channelUsername;
+        stepChannelName.textContent = ch;
+        joinChannelLabel.textContent = ch;
+      }
+      if (cfg.channelUrl) {
+        joinChannelBtn.href = cfg.channelUrl;
+        footerChannel.href = cfg.channelUrl;
+      }
+      if (cfg.brandName) brandTitle.textContent = cfg.brandName;
+      if (cfg.brandName && cfg.brandOwner) {
+        brandSubtitle.textContent = `3D SCRAPE & DEOBFUSCATE · by ${cfg.brandOwner}`;
+      }
+
+      if (cfg.botUsername) {
+        const deep = `https://t.me/${cfg.botUsername}?start=getcode`;
+        openBotBtn.href = deep;
+        footerBot.href = `https://t.me/${cfg.botUsername}`;
+        openBotBtn.style.opacity = '1';
+        openBotBtn.style.pointerEvents = 'auto';
+      } else {
+        openBotBtn.href = cfg.channelUrl || 'https://t.me/Xitexee';
+        openBotBtn.textContent = '📢 Open Channel for Bot Link';
+        footerBot.href = cfg.channelUrl || '#';
+      }
+    } catch (_) {
+      // fallback remains
+    }
+  }
+
+  /* ============================================================
      Access gate logic
      ============================================================ */
   const TOKEN_KEY = 'fetch_access_token';
@@ -582,6 +630,7 @@
     if (e.key === 'Enter') unlockBtn.click();
   });
 
+  loadConfig();
   checkExistingToken();
 
   /* ============================================================
