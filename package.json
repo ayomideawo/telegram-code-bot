@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Telegram bot that fetches a URL and returns its HTML source, inline JS/CSS, and code blocks.",
+  "description": "FETCH v2.0 style Telegram bot — fetch any URL and extract, beautify, and analyze its code.",
   "main": "index.js",
   "scripts": {
     "start": "node index.js"
@@ -15,6 +15,7 @@
     "cheerio": "^1.0.0",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
-    "grammy": "^1.30.0"
+    "grammy": "^1.30.0",
+    "js-beautify": "^1.15.4"
   }
 }
