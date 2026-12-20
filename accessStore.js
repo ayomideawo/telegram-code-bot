@@ -1,37 +1,44 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import crypto from 'node:crypto';
+
+const SECRET =
+  process.env.CODE_SECRET ||
+  process.env.TELEGRAM_BOT_TOKEN ||
+  'fetch-bot-secret-change-me';
 
 const DATA_DIR = process.env.DATA_DIR || './data';
-const STORE_PATH = path.join(DATA_DIR, 'access.json');
-const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24h
+const STATS_PATH = path.join(DATA_DIR, 'access-stats.json');
+const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 
-let state = {
-  users: {},    // key: telegramUserId -> { code, username, name, createdAt, updatedAt }
-  codes: {},    // key: code -> telegramUserId
-  sessions: {}, // key: token -> { userId, code, createdAt, expiresAt }
+let stats = {
+  codesIssued: 0,
+  sessionsCreated: 0,
+  lastCodeAt: null,
+  lastSessionAt: null,
 };
 
 let saveTimer = null;
 let initialized = false;
 
-function ensureDir() {
-  fs.mkdirSync(path.dirname(STORE_PATH), { recursive: true });
+function hmacHex(input) {
+  return crypto
+    .createHmac('sha256', SECRET)
+    .update(String(input))
+    .digest('hex')
+    .toUpperCase();
 }
 
-function load() {
-  ensureDir();
-  if (!fs.existsSync(STORE_PATH)) return;
+function loadStats() {
   try {
-    const raw = fs.readFileSync(STORE_PATH, 'utf8');
-    const parsed = JSON.parse(raw);
-    state = {
-      users: parsed.users || {},
-      codes: parsed.codes || {},
-      sessions: parsed.sessions || {},
+    if (!fs.existsSync(STATS_PATH)) return;
+    const parsed = JSON.parse(fs.readFileSync(STATS_PATH, 'utf8'));
+    stats = {
+      ...stats,
+      ...parsed,
     };
-  } catch (err) {
-    console.warn('⚠️ Could not load access store, starting fresh:', err?.message || err);
+  } catch {
+    // ignore
   }
 }
 
@@ -40,10 +47,10 @@ function scheduleSave() {
   saveTimer = setTimeout(() => {
     saveTimer = null;
     try {
-      ensureDir();
-      fs.writeFileSync(STORE_PATH, JSON.stringify(state, null, 2), 'utf8');
-    } catch (err) {
-      console.warn('⚠️ Could not save access store:', err?.message || err);
+      fs.mkdirSync(path.dirname(STATS_PATH), { recursive: true });
+      fs.writeFileSync(STATS_PATH, JSON.stringify(stats, null, 2), 'utf8');
+    } catch {
+      // ignore
     }
   }, 150);
 }
@@ -51,87 +58,44 @@ function scheduleSave() {
 export function initAccessStore() {
   if (initialized) return;
   initialized = true;
-  load();
-  pruneExpiredSessions(false);
+  loadStats();
 }
 
-function pruneExpiredSessions(doSave = true) {
-  const now = Date.now();
-  let changed = false;
-  for (const [token, session] of Object.entries(state.sessions)) {
-    if (!session || session.expiresAt < now) {
-      delete state.sessions[token];
-      changed = true;
-    }
-  }
-  if (changed && doSave) scheduleSave();
-}
+export function generateCodeForUser(userId) {
+  const uidB36 = Number(userId).toString(36).toUpperCase();
+  const sig = hmacHex(`code:${userId}`).slice(0, 8);
+  const code = `XTX-${uidB36}-${sig}`;
 
-export function generateCode() {
-  const bytes = crypto.randomBytes(4);
-  const hex = bytes.toString('hex').toUpperCase(); // 8 hex chars
-  const part1 = hex.slice(0, 4);
-  const part2 = hex.slice(4, 8);
-  return `XTX-${part1}-${part2}`;
+  stats.codesIssued += 1;
+  stats.lastCodeAt = new Date().toISOString();
+  scheduleSave();
+
+  return code;
 }
 
 export function getOrCreateUserCode(user) {
   if (!user || !user.id) throw new Error('User is required to generate code');
-  const uid = String(user.id);
-
-  const existing = state.users[uid];
-  if (existing && existing.code && state.codes[existing.code] === uid) {
-    return {
-      code: existing.code,
-      userId: uid,
-      created: false,
-    };
-  }
-
-  let code = generateCode();
-  let attempts = 0;
-  while (state.codes[code] && attempts < 10) {
-    code = generateCode();
-    attempts++;
-  }
-
-  const now = new Date().toISOString();
-  state.users[uid] = {
+  const code = generateCodeForUser(user.id);
+  return {
     code,
-    username: user.username || null,
-    name: [user.first_name, user.last_name].filter(Boolean).join(' ') || null,
-    createdAt: existing?.createdAt || now,
-    updatedAt: now,
+    userId: String(user.id),
+    created: true,
   };
-  state.codes[code] = uid;
-  scheduleSave();
-
-  return { code, userId: uid, created: true };
-}
-
-export function revokeUserCode(userId) {
-  const uid = String(userId);
-  const existing = state.users[uid];
-  if (!existing) return false;
-  delete state.codes[existing.code];
-  delete state.users[uid];
-  // Also revoke sessions for this user
-  for (const [token, s] of Object.entries(state.sessions)) {
-    if (s.userId === uid) delete state.sessions[token];
-  }
-  scheduleSave();
-  return true;
 }
 
 export function verifyCode(inputCode) {
-  const clean = String(inputCode || '').trim().toUpperCase().replace(/\s+/g, '');
+  const clean = String(inputCode || '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '');
+
   if (!clean) return { ok: false, reason: 'Missing code' };
 
-  // Optional shared channel master code from env
   const master = String(process.env.CHANNEL_ACCESS_CODE || '')
     .trim()
     .toUpperCase()
     .replace(/\s+/g, '');
+
   if (master && clean === master) {
     return {
       ok: true,
@@ -141,61 +105,108 @@ export function verifyCode(inputCode) {
     };
   }
 
-  const uid = state.codes[clean];
-  if (!uid) return { ok: false, reason: 'Invalid code' };
+  const m = clean.match(/^XTX-([0-9A-Z]+)-([0-9A-F]{8})$/);
+  if (!m) return { ok: false, reason: 'Invalid code format' };
 
-  const user = state.users[uid];
+  const uidB36 = m[1];
+  const sig = m[2];
+  const userId = parseInt(uidB36, 36);
+
+  if (!Number.isFinite(userId) || userId <= 0) {
+    return { ok: false, reason: 'Invalid code' };
+  }
+
+  const expected = hmacHex(`code:${userId}`).slice(0, 8);
+  const a = Buffer.from(sig, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return { ok: false, reason: 'Invalid code' };
+  }
+
   return {
     ok: true,
-    userId: uid,
+    userId: String(userId),
     code: clean,
     isMaster: false,
-    user,
   };
 }
 
 export function createSession({ userId, code }) {
-  pruneExpiredSessions(false);
-  const token = crypto.randomBytes(24).toString('hex');
   const now = Date.now();
-  state.sessions[token] = {
-    userId: String(userId),
-    code: String(code || ''),
-    createdAt: now,
-    expiresAt: now + SESSION_TTL_MS,
-  };
+  const expiresAt = now + SESSION_TTL_MS;
+  const uidB36 =
+    userId === 'channel-master'
+      ? 'MASTER'
+      : Number(userId).toString(36).toUpperCase();
+  const nonce = crypto.randomBytes(6).toString('hex').toUpperCase();
+  const payload = `${uidB36}.${expiresAt}.${nonce}`;
+  const sig = hmacHex(`session:${payload}`).slice(0, 16);
+  const token = `${payload}.${sig}`;
+
+  stats.sessionsCreated += 1;
+  stats.lastSessionAt = new Date().toISOString();
   scheduleSave();
+
   return {
     token,
-    expiresAt: new Date(now + SESSION_TTL_MS).toISOString(),
+    expiresAt: new Date(expiresAt).toISOString(),
   };
 }
 
 export function verifySession(token) {
   const t = String(token || '').trim();
   if (!t) return { ok: false, reason: 'Missing token' };
-  pruneExpiredSessions(false);
-  const session = state.sessions[t];
-  if (!session) return { ok: false, reason: 'Invalid or expired session' };
-  if (session.expiresAt < Date.now()) {
-    delete state.sessions[t];
-    scheduleSave();
+
+  const parts = t.split('.');
+  if (parts.length !== 4) {
+    return { ok: false, reason: 'Invalid session' };
+  }
+
+  const [uidB36, expStr, nonce, sig] = parts;
+  const expiresAt = Number(expStr);
+
+  if (!Number.isFinite(expiresAt)) {
+    return { ok: false, reason: 'Invalid session' };
+  }
+
+  if (Date.now() > expiresAt) {
     return { ok: false, reason: 'Session expired' };
   }
-  return { ok: true, session };
+
+  const payload = `${uidB36}.${expStr}.${nonce}`;
+  const expected = hmacHex(`session:${payload}`).slice(0, 16);
+  const a = Buffer.from(sig, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return { ok: false, reason: 'Invalid session' };
+  }
+
+  const userId =
+    uidB36 === 'MASTER'
+      ? 'channel-master'
+      : String(parseInt(uidB36, 36));
+
+  return {
+    ok: true,
+    session: {
+      userId,
+      createdAt: expiresAt - SESSION_TTL_MS,
+      expiresAt,
+    },
+  };
 }
 
-export function revokeSession(token) {
-  const t = String(token || '').trim();
-  if (!t || !state.sessions[t]) return false;
-  delete state.sessions[t];
-  scheduleSave();
+export function revokeSession() {
+  // Stateless sessions expire naturally; no server-side store to revoke.
   return true;
 }
 
 export function getAccessStats() {
   return {
-    userCodes: Object.keys(state.users).length,
-    activeSessions: Object.keys(state.sessions).length,
+    codesIssued: stats.codesIssued,
+    sessionsCreated: stats.sessionsCreated,
+    mode: 'stateless-hmac',
   };
 }
