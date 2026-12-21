@@ -1,14 +1,72 @@
-const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions';
+const GROQ_BASE = 'https://api.groq.com/openai/v1';
+const GROQ_URL = `${GROQ_BASE}/chat/completions`;
 
 export function isGroqEnabled() {
   return Boolean(process.env.GROQ_API_KEY);
 }
 
-export async function askGroq(messages, { temperature = 0.6, maxTokens = 900, model } = {}) {
+/* ============================================================
+   Live model discovery (prevents dead-model errors)
+   ============================================================ */
+
+let cachedModels = null;
+let cachedModelsAt = 0;
+const MODEL_CACHE_MS = 5 * 60 * 1000;
+
+async function getAvailableModels(apiKey) {
+  if (cachedModels && Date.now() - cachedModelsAt < MODEL_CACHE_MS) {
+    return cachedModels;
+  }
+
+  try {
+    const res = await fetch(`${GROQ_BASE}/models`, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(15000),
+    });
+
+    if (!res.ok) return cachedModels || [];
+
+    const payload = await res.json();
+    const ids = Array.isArray(payload?.data)
+      ? payload.data.map((m) => m.id).filter(Boolean)
+      : [];
+
+    cachedModels = ids;
+    cachedModelsAt = Date.now();
+    return ids;
+  } catch {
+    return cachedModels || [];
+  }
+}
+
+const PREFERRED_MODELS = [
+  process.env.GROQ_MODEL,
+  'openai/gpt-oss-120b',
+  'openai/gpt-oss-20b',
+  'qwen/qwen3.8-27b',
+  'qwen/qwen3.6-27b',
+].filter(Boolean);
+
+async function resolveModelCandidates(apiKey) {
+  const live = await getAvailableModels(apiKey);
+
+  if (live.length > 0) {
+    const preferredLive = PREFERRED_MODELS.filter((m) => live.includes(m));
+    if (preferredLive.length > 0) return preferredLive;
+    return live.slice(0, 5);
+  }
+
+  // If /models failed, still try preferred list
+  return PREFERRED_MODELS;
+}
+
+/* ============================================================
+   Low-level Groq call
+   ============================================================ */
+
+async function callGroq(model, messages, { temperature = 0.6, maxTokens = 900 } = {}) {
   const apiKey = process.env.GROQ_API_KEY;
   if (!apiKey) throw new Error('GROQ_API_KEY is not configured');
-
-  const chosenModel = model || process.env.GROQ_MODEL || 'llama-3.3-70b-versatile';
 
   const response = await fetch(GROQ_URL, {
     method: 'POST',
@@ -17,7 +75,7 @@ export async function askGroq(messages, { temperature = 0.6, maxTokens = 900, mo
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
-      model: chosenModel,
+      model,
       messages,
       temperature,
       max_tokens: maxTokens,
@@ -28,17 +86,65 @@ export async function askGroq(messages, { temperature = 0.6, maxTokens = 900, mo
   const payload = await response.json().catch(() => ({}));
 
   if (!response.ok) {
-    const msg = payload?.error?.message || payload?.message || `Groq error ${response.status}`;
-    throw new Error(msg);
+    const msg =
+      payload?.error?.message ||
+      payload?.message ||
+      `Groq error ${response.status}`;
+    const err = new Error(msg);
+    err.status = response.status;
+    throw err;
   }
 
   const text = payload?.choices?.[0]?.message?.content?.trim();
   if (!text) throw new Error('Groq returned an empty response');
-
   return text;
 }
 
-export async function askGroqQuick(question, systemPrompt = 'You are a helpful assistant for a Nigerian Telegram audience. Be concise, practical, and use plain text with ₦ for naira.') {
+function isModelUnavailableError(err) {
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    err?.status === 404 ||
+    msg.includes('does not exist') ||
+    msg.includes('not have access') ||
+    msg.includes('model_not_found') ||
+    msg.includes('decommissioned') ||
+    msg.includes('deprecated')
+  );
+}
+
+/* ============================================================
+   Public API with live fallback
+   ============================================================ */
+
+export async function askGroq(messages, opts = {}) {
+  const apiKey = process.env.GROQ_API_KEY;
+  if (!apiKey) throw new Error('GROQ_API_KEY is not configured');
+
+  const candidates = await resolveModelCandidates(apiKey);
+  let lastError = null;
+
+  for (const model of candidates) {
+    try {
+      return await callGroq(model, messages, opts);
+    } catch (err) {
+      lastError = err;
+
+      if (isModelUnavailableError(err)) {
+        console.warn(`⚠️ Groq model "${model}" unavailable, trying next...`);
+        continue;
+      }
+
+      throw err;
+    }
+  }
+
+  throw lastError || new Error('No Groq models available');
+}
+
+export async function askGroqQuick(
+  question,
+  systemPrompt = 'You are a helpful assistant for a Nigerian Telegram audience. Be concise, practical, and use plain text with ₦ for naira.'
+) {
   return askGroq([
     { role: 'system', content: systemPrompt },
     { role: 'user', content: question },
@@ -46,13 +152,11 @@ export async function askGroqQuick(question, systemPrompt = 'You are a helpful a
 }
 
 /* ============================================================
-   Extract JSON object from a model response
+   JSON extraction
    ============================================================ */
 
 function parseJsonFromText(text) {
   const raw = String(text || '').trim();
-
-  // Strip ```json fences if present
   const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
   const candidate = fenced ? fenced[1].trim() : raw;
 
@@ -73,7 +177,7 @@ function parseJsonFromText(text) {
 }
 
 /* ============================================================
-   Fetch linked CSS / JS so the rebuilt site actually works
+   Linked asset fetching
    ============================================================ */
 
 async function fetchTextAsset(url, maxBytes = 250 * 1024) {
@@ -85,14 +189,20 @@ async function fetchTextAsset(url, maxBytes = 250 * 1024) {
       },
       signal: AbortSignal.timeout(10000),
     });
+
     if (!res.ok) return null;
+
     const ct = (res.headers.get('content-type') || '').toLowerCase();
-    if (ct.startsWith('image/') || ct.startsWith('video/') || ct.startsWith('audio/')) {
+    if (
+      ct.startsWith('image/') ||
+      ct.startsWith('video/') ||
+      ct.startsWith('audio/')
+    ) {
       return null;
     }
+
     const text = await res.text();
-    if (text.length > maxBytes) return text.slice(0, maxBytes);
-    return text;
+    return text.length > maxBytes ? text.slice(0, maxBytes) : text;
   } catch {
     return null;
   }
@@ -102,23 +212,21 @@ async function collectLinkedAssets({ linkedStyles = [], linkedScripts = [] }) {
   const styles = [];
   const scripts = [];
 
-  const styleUrls = linkedStyles.slice(0, 5);
-  const scriptUrls = linkedScripts.slice(0, 5);
-
-  for (const url of styleUrls) {
+  for (const url of linkedStyles.slice(0, 5)) {
     const content = await fetchTextAsset(url);
-    if (content && content.trim()) styles.push({ url, content });
+    if (content?.trim()) styles.push({ url, content });
   }
-  for (const url of scriptUrls) {
+
+  for (const url of linkedScripts.slice(0, 5)) {
     const content = await fetchTextAsset(url);
-    if (content && content.trim()) scripts.push({ url, content });
+    if (content?.trim()) scripts.push({ url, content });
   }
 
   return { styles, scripts };
 }
 
 /* ============================================================
-   Deterministic standalone assembly (always works)
+   Deterministic fallback rebuild
    ============================================================ */
 
 function escapeRegExp(s) {
@@ -136,7 +244,6 @@ export function buildStandaloneFallback({
 }) {
   let out = String(html || '');
 
-  // 1. Inject <base href> so images / fonts / relative links still resolve
   if (!/<base\s/i.test(out)) {
     const baseTag = `<base href="${finalUrl}">`;
     if (/<head[^>]*>/i.test(out)) {
@@ -146,13 +253,15 @@ export function buildStandaloneFallback({
     }
   }
 
-  // 2. Replace linked stylesheet tags with inline <style> where fetched
   let extraCss = [];
   for (const { url, content } of linkedStylesData) {
     const hrefPattern = new RegExp(
-      `<link[^>]+href=["'][^"']*${escapeRegExp(url.split('/').pop() || '')}[^"']*["'][^>]*>`,
+      `<link[^>]+href=["'][^"']*${escapeRegExp(
+        url.split('/').pop() || ''
+      )}[^"']*["'][^>]*>`,
       'i'
     );
+
     if (hrefPattern.test(out)) {
       out = out.replace(
         hrefPattern,
@@ -163,13 +272,15 @@ export function buildStandaloneFallback({
     }
   }
 
-  // 3. Replace linked script tags with inline <script> where fetched
   let extraJs = [];
   for (const { url, content } of linkedScriptsData) {
     const srcPattern = new RegExp(
-      `<script[^>]+src=["'][^"']*${escapeRegExp(url.split('/').pop() || '')}[^"']*["'][^>]*>\\s*</script>`,
+      `<script[^>]+src=["'][^"']*${escapeRegExp(
+        url.split('/').pop() || ''
+      )}[^"']*["'][^>]*>\\s*</script>`,
       'i'
     );
+
     if (srcPattern.test(out)) {
       out = out.replace(
         srcPattern,
@@ -180,26 +291,30 @@ export function buildStandaloneFallback({
     }
   }
 
-  // 4. Append remaining inline CSS / extra CSS before </head> or prepend
   const cssBlocks = [...inlineStyles, ...extraCss]
     .map((c, i) => `/* ===== Inline Style #${i + 1} ===== */\n${c}`)
     .join('\n\n');
 
   if (cssBlocks.trim()) {
     const styleTag = `<style data-inlined="true">\n${cssBlocks}\n</style>`;
-    if (/<\/head>/i.test(out)) out = out.replace(/<\/head>/i, `  ${styleTag}\n</head>`);
-    else out = `${styleTag}\n${out}`;
+    if (/<\/head>/i.test(out)) {
+      out = out.replace(/<\/head>/i, `  ${styleTag}\n</head>`);
+    } else {
+      out = `${styleTag}\n${out}`;
+    }
   }
 
-  // 5. Append remaining inline JS / extra JS before </body>
   const jsBlocks = [...inlineScripts, ...extraJs]
     .map((c, i) => `/* ===== Inline Script #${i + 1} ===== */\n${c}`)
     .join('\n\n');
 
   if (jsBlocks.trim()) {
     const scriptTag = `<script data-inlined="true">\n${jsBlocks}\n</script>`;
-    if (/<\/body>/i.test(out)) out = out.replace(/<\/body>/i, `  ${scriptTag}\n</body>`);
-    else out = `${out}\n${scriptTag}`;
+    if (/<\/body>/i.test(out)) {
+      out = out.replace(/<\/body>/i, `  ${scriptTag}\n</body>`);
+    } else {
+      out = `${out}\n${scriptTag}`;
+    }
   }
 
   return {
@@ -224,10 +339,8 @@ export async function rebuildWebsiteWithGroq({
   linkedStyles = [],
   linkedScripts = [],
 }) {
-  const { styles: linkedStylesData, scripts: linkedScriptsData } = await collectLinkedAssets({
-    linkedStyles,
-    linkedScripts,
-  });
+  const { styles: linkedStylesData, scripts: linkedScriptsData } =
+    await collectLinkedAssets({ linkedStyles, linkedScripts });
 
   const fallback = buildStandaloneFallback({
     finalUrl,
@@ -240,10 +353,12 @@ export async function rebuildWebsiteWithGroq({
   });
 
   if (!isGroqEnabled()) {
-    return { ...fallback, aiNote: 'Groq key not set — used local standalone rebuild' };
+    return {
+      ...fallback,
+      aiNote: 'Groq key not set — used local standalone rebuild',
+    };
   }
 
-  // Keep input within Groq context limits
   const MAX_CHARS = Number(process.env.GROQ_REBUILD_MAX_CHARS || 42000);
 
   const combinedCss = [
@@ -258,11 +373,7 @@ export async function rebuildWebsiteWithGroq({
 
   const packagedHtml = fallback.indexHtml;
 
-  const totalSize =
-    packagedHtml.length + combinedCss.length + combinedJs.length;
-
-  // If the page is huge, skip AI rewrite and return the solid deterministic build
-  if (totalSize > MAX_CHARS) {
+  if (packagedHtml.length + combinedCss.length + combinedJs.length > MAX_CHARS) {
     return {
       ...fallback,
       aiNote: 'Page too large for AI rewrite — used clean standalone assembly',
@@ -321,7 +432,7 @@ ${combinedJs.slice(0, 9000)}
         stylesCss: typeof parsed.stylesCss === 'string' ? parsed.stylesCss : '',
         appJs: typeof parsed.appJs === 'string' ? parsed.appJs : '',
         usedAi: true,
-        aiNote: `Rebuilt with Groq (${process.env.GROQ_MODEL || 'llama-3.3-70b-versatile'})`,
+        aiNote: 'Rebuilt with Groq AI',
       };
     }
 
