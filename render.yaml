@@ -26,6 +26,14 @@ services:
         value: "FETCH v2.0"
       - key: BOT_BRAND_OWNER
         value: "ayocodes"
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: "llama-3.3-70b-versatile"
+      - key: NETLIFY_AUTH_TOKEN
+        sync: false
+      - key: NETLIFY_SITE_PREFIX
+        value: "fetch"
       - key: ALLOWED_USERS
         sync: false
       - key: MAX_HTML_MB
