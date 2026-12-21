@@ -29,11 +29,21 @@ services:
       - key: GROQ_API_KEY
         sync: false
       - key: GROQ_MODEL
-        value: "llama-3.3-70b-versatile"
+        value: ""
       - key: NETLIFY_AUTH_TOKEN
         sync: false
       - key: NETLIFY_SITE_PREFIX
         value: "fetch"
+      - key: WEBSITE_DAILY_LIMIT
+        value: "1"
+      - key: WEBSITE_LIMIT_HOURS
+        value: "24"
+      - key: AUTO_BUILD_WEBSITE
+        value: "true"
+      - key: UPSTASH_REDIS_REST_URL
+        sync: false
+      - key: UPSTASH_REDIS_REST_TOKEN
+        sync: false
       - key: ALLOWED_USERS
         sync: false
       - key: MAX_HTML_MB
