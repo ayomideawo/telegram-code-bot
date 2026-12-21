@@ -1,9 +1,9 @@
 {
   "name": "telegram-code-extractor",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
-  "description": "FETCH v2.0 style Telegram bot — fetch any URL and extract, beautify, and analyze its code.",
+  "description": "FETCH v2.0 Telegram bot — scrape URLs, rebuild websites with Groq AI, and deploy to Netlify.",
   "main": "index.js",
   "scripts": {
     "start": "node index.js"
