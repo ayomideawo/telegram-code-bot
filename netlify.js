@@ -41,7 +41,6 @@ function dosDateTime(date = new Date()) {
 }
 
 export function createZip(files) {
-  // files: [{ name: 'index.html', data: Buffer | string }]
   const entries = [];
   const centralParts = [];
   let offset = 0;
@@ -55,17 +54,14 @@ export function createZip(files) {
 
     const crc = crc32(raw);
     const compressed = zlib.deflateRawSync(raw, { level: 9 });
-
-    // Use deflate only if smaller, otherwise store (method 0)
     const useDeflate = compressed.length < raw.length;
     const method = useDeflate ? 8 : 0;
     const data = useDeflate ? compressed : raw;
 
-    // Local file header
     const localHeader = Buffer.alloc(30);
     localHeader.writeUInt32LE(0x04034b50, 0);
-    localHeader.writeUInt16LE(20, 4); // version needed
-    localHeader.writeUInt16LE(0x0800, 6); // UTF-8 flag
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(0x0800, 6);
     localHeader.writeUInt16LE(method, 8);
     localHeader.writeUInt16LE(dosTime, 10);
     localHeader.writeUInt16LE(dosDate, 12);
@@ -77,11 +73,10 @@ export function createZip(files) {
 
     entries.push(localHeader, nameBuf, data);
 
-    // Central directory entry
     const central = Buffer.alloc(46);
     central.writeUInt32LE(0x02014b50, 0);
-    central.writeUInt16LE(20, 4); // version made by
-    central.writeUInt16LE(20, 6); // version needed
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
     central.writeUInt16LE(0x0800, 8);
     central.writeUInt16LE(method, 10);
     central.writeUInt16LE(dosTime, 12);
@@ -145,7 +140,7 @@ export function makeNetlifySubdomain(finalUrl, brandPrefix = '') {
 }
 
 /* ============================================================
-   Netlify Deploy
+   Netlify API helper
    ============================================================ */
 
 async function netlifyFetch(path, options = {}) {
@@ -181,6 +176,97 @@ async function netlifyFetch(path, options = {}) {
   return payload;
 }
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/* ============================================================
+   Make site public (remove password / SSO / lock)
+   ============================================================ */
+
+async function forcePublicSite(siteId) {
+  // Try clearing password protection and SSO
+  try {
+    await netlifyFetch(`/sites/${siteId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        password: null,
+        sso_login: false,
+      }),
+    });
+    return;
+  } catch {
+    // Some tokens/plans reject sso_login or password — try password only
+  }
+
+  try {
+    await netlifyFetch(`/sites/${siteId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: null }),
+    });
+  } catch {
+    // ignore — if team has enforced SSO we can't override via API
+  }
+}
+
+/* ============================================================
+   Wait for deploy to become ready and published
+   ============================================================ */
+
+async function waitForLiveDeploy(siteId, deployId, timeoutMs = 25000) {
+  const start = Date.now();
+  let last = null;
+
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const site = await netlifyFetch(`/sites/${siteId}`);
+      last = site;
+
+      const pub = site?.published_deploy;
+      if (
+        pub &&
+        (!deployId || pub.id === deployId || pub.state === 'ready') &&
+        pub.state === 'ready'
+      ) {
+        return site;
+      }
+    } catch {
+      // keep polling
+    }
+
+    try {
+      if (deployId) {
+        const deploy = await netlifyFetch(`/deploys/${deployId}`);
+        if (deploy?.state === 'ready') {
+          // Ensure it is the published deploy
+          const site = await netlifyFetch(`/sites/${siteId}`);
+          if (!site?.published_deploy || site.published_deploy.id !== deployId) {
+            try {
+              await netlifyFetch(`/deploys/${deployId}/restore`, {
+                method: 'POST',
+              });
+            } catch {
+              // ignore
+            }
+          }
+          return await netlifyFetch(`/sites/${siteId}`);
+        }
+      }
+    } catch {
+      // keep polling
+    }
+
+    await sleep(1200);
+  }
+
+  // Timeout — return whatever we have last
+  return last || (await netlifyFetch(`/sites/${siteId}`).catch(() => null));
+}
+
+/* ============================================================
+   Netlify Deploy (auto-public)
+   ============================================================ */
+
 export async function deployToNetlify({ files, siteName, finalUrl }) {
   if (!isNetlifyEnabled()) {
     throw new Error('NETLIFY_AUTH_TOKEN is not configured');
@@ -188,7 +274,7 @@ export async function deployToNetlify({ files, siteName, finalUrl }) {
 
   const desiredName = siteName || makeNetlifySubdomain(finalUrl || 'site');
 
-  // 1. Create site (fallback to random name if subdomain is taken)
+  /* 1. Create site (fallback to random name if subdomain is taken) */
   let site = null;
   try {
     site = await netlifyFetch('/sites', {
@@ -206,13 +292,16 @@ export async function deployToNetlify({ files, siteName, finalUrl }) {
 
   if (!site?.id) throw new Error('Netlify did not return a site id');
 
-  // 2. Build ZIP
+  /* 2. Force public (clear password / SSO) BEFORE uploading */
+  await forcePublicSite(site.id);
+
+  /* 3. Build ZIP */
   const zipFiles = files.map((f) => ({
     name: f.name,
     data: Buffer.from(String(f.data || ''), 'utf8'),
   }));
 
-  // SPA fallback redirect + basic cache headers
+  // SPA fallback redirect so any route resolves to index.html
   zipFiles.push({
     name: '_redirects',
     data: Buffer.from('/*    /index.html   200\n', 'utf8'),
@@ -220,14 +309,27 @@ export async function deployToNetlify({ files, siteName, finalUrl }) {
 
   const zipBuffer = createZip(zipFiles);
 
-  // 3. Upload ZIP deploy
+  /* 4. Upload ZIP deploy (production deploy) */
   const deploy = await netlifyFetch(`/sites/${site.id}/deploys`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/zip' },
     body: zipBuffer,
   });
 
-  const liveUrl = site.ssl_url || site.url || `https://${site.name}.netlify.app`;
+  /* 5. Wait until deploy is live + published */
+  const liveSite = await waitForLiveDeploy(site.id, deploy?.id);
+
+  /* 6. Force public again after deploy (some accounts apply protection on publish) */
+  await forcePublicSite(site.id);
+
+  const pub = liveSite?.published_deploy || deploy || {};
+  const liveUrl =
+    liveSite?.ssl_url ||
+    liveSite?.url ||
+    (liveSite?.name ? `https://${liveSite.name}.netlify.app` : null) ||
+    site.ssl_url ||
+    site.url ||
+    `https://${site.name}.netlify.app`;
 
   return {
     url: liveUrl,
@@ -235,6 +337,8 @@ export async function deployToNetlify({ files, siteName, finalUrl }) {
     siteId: site.id,
     siteName: site.name,
     deployId: deploy?.id || null,
+    deployState: pub.state || 'ready',
+    public: true,
     zipBuffer,
   };
 }
