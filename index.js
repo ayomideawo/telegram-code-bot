@@ -38,6 +38,13 @@ import {
 } from './accessStore.js';
 import { askGroq, askGroqQuick, isGroqEnabled, rebuildWebsiteWithGroq } from './groq.js';
 import { deployToNetlify, isNetlifyEnabled } from './netlify.js';
+import {
+  initLimits,
+  reserveWebsiteBuild,
+  releaseWebsiteBuild,
+  formatRetryAfter,
+  getLimitsBackend,
+} from './limits.js';
 
 const beautifyJs = beautify.js;
 const beautifyCss = beautify.css;
@@ -76,6 +83,10 @@ const NOTIFY_ON_VERIFY = String(process.env.NOTIFY_ON_VERIFY ?? 'false').toLower
 
 const ENV_BOT_USERNAME = (process.env.BOT_USERNAME || '').replace(/^@/, '');
 
+const AUTO_BUILD_WEBSITE = String(process.env.AUTO_BUILD_WEBSITE ?? 'true').toLowerCase() !== 'false';
+const DAILY_WEBSITE_LIMIT = Number(process.env.WEBSITE_DAILY_LIMIT ?? 1);
+const WEBSITE_LIMIT_HOURS = Number(process.env.WEBSITE_LIMIT_HOURS || 24);
+
 function normalizeWhatsAppNumber(raw) {
   let digits = String(raw || '').replace(/\D/g, '');
   if (!digits) return '';
@@ -99,6 +110,7 @@ if (!BOT_TOKEN) {
 }
 
 initAccessStore();
+initLimits();
 
 const bot = new Bot(BOT_TOKEN);
 let channelChatId = null;
@@ -113,10 +125,10 @@ try {
 }
 
 /* ============================================================
-   Extraction cache for rebuild / AI buttons
+   Extraction cache for rebuild buttons
    ============================================================ */
 
-const extractionCache = new Map(); // userId -> latest extraction context
+const extractionCache = new Map();
 const MAX_CACHE_USERS = 300;
 
 function saveExtractionContext(userId, ctxData) {
@@ -139,7 +151,7 @@ const FOOTER = `\n\n━━━━━━━━━━━━━━\n🛰️ <b>${BRA
 
 const TEXTS = {
   start: `🛰️ <b>${BRAND_NAME}</b>
-<i>3D scrape · Groq AI · Netlify deploy</i>
+<i>3D scrape · Groq AI · Netlify auto-host</i>
 
 Paste any website link and I'll return:
 ▫️ 📄 Beautified HTML
@@ -147,13 +159,13 @@ Paste any website link and I'll return:
 ▫️ 🎨 Cleaned CSS
 ▫️ 🧩 Code blocks
 ▫️ 🔬 Framework &amp; obfuscation analysis
-▫️ 🌐 <b>Create exact website → deploy to Netlify</b>
+▫️ 🌐 <b>Auto-host on Netlify (once per day)</b>
 ▫️ 🤖 Groq AI chat
 
 <b>Commands:</b>
 ▫️ <code>/ai your question</code> — Ask Groq AI
 ▫️ <code>/rebuild url</code> — Extract + AI rebuild + Netlify deploy
-▫️ Send a URL — extract code + deploy button${FOOTER}`,
+▫️ Send a URL — extract + auto-host${FOOTER}`,
 
   needUrl: `🔗 <b>Send me a website link</b>\n\nExample: <code>https://example.com</code>\n\nOr ask AI: <code>/ai write a landing page</code>${FOOTER}`,
 
@@ -340,6 +352,23 @@ async function sendFile(ctx, buffer, filename, caption) {
   });
 }
 
+async function safeSend(chatId, text, opts = {}) {
+  try {
+    return await bot.api.sendMessage(chatId, text, opts);
+  } catch (err) {
+    console.warn('⚠️ safeSend failed:', err?.description || err?.message || err);
+    return null;
+  }
+}
+
+async function safeEdit(chatId, messageId, text, opts = {}) {
+  try {
+    return await bot.api.editMessageText(chatId, messageId, text, opts);
+  } catch {
+    return null;
+  }
+}
+
 /* ============================================================
    Safe beautify wrappers
    ============================================================ */
@@ -370,6 +399,150 @@ function safeBeautifyHtml(html) {
   } catch {
     return html;
   }
+}
+
+/* ============================================================
+   Website build job (background, auto-hosts on Netlify)
+   ============================================================ */
+
+async function executeWebsiteBuildJob({
+  chatId,
+  userId,
+  context,
+  statusMessageId,
+  releaseOnFailure,
+  source,
+}) {
+  try {
+    const rebuilt = await rebuildWebsiteWithGroq({
+      finalUrl: context.finalUrl,
+      title: context.title,
+      html: context.rawHtml,
+      inlineStyles: context.inlineStyles,
+      inlineScripts: context.inlineScripts,
+      linkedStyles: context.linkedStyles,
+      linkedScripts: context.linkedScripts,
+    });
+
+    if (statusMessageId) {
+      await safeEdit(
+        chatId,
+        statusMessageId,
+        `🧠 <b>Rebuild done</b>\n${escapeHtml(rebuilt.aiNote || '')}\n\n🚀 <b>Uploading to Netlify…</b>`,
+        { parse_mode: 'HTML', disable_web_page_preview: true }
+      );
+    }
+
+    const files = [{ name: 'index.html', data: rebuilt.indexHtml }];
+    if (rebuilt.stylesCss?.trim()) {
+      files.push({ name: 'styles.css', data: rebuilt.stylesCss });
+    }
+    if (rebuilt.appJs?.trim()) {
+      files.push({ name: 'app.js', data: rebuilt.appJs });
+    }
+
+    const deployed = await deployToNetlify({
+      files,
+      finalUrl: context.finalUrl,
+    });
+
+    await safeSend(
+      chatId,
+      `🌐 <b>Website Live!</b>\n\n` +
+        `🔗 <a href="${deployed.url}">${deployed.url}</a>\n\n` +
+        `🛠️ <a href="${deployed.adminUrl}">Netlify Admin</a>\n` +
+        `🧠 ${escapeHtml(rebuilt.aiNote || '')}\n` +
+        `📦 Files: ${files.map((f) => f.name).join(', ')}\n` +
+        `🌍 Public: <b>Yes</b>${FOOTER}`,
+      { parse_mode: 'HTML', disable_web_page_preview: false }
+    );
+
+    try {
+      await bot.api.sendDocument(
+        chatId,
+        new InputFile(deployed.zipBuffer, `${deployed.siteName || 'website'}.zip`),
+        {
+          caption: '📦 Downloadable ZIP of the rebuilt website (also deployed to Netlify)',
+        }
+      );
+    } catch (err) {
+      console.warn('⚠️ Could not send ZIP:', err?.message || err);
+    }
+  } catch (err) {
+    console.error(`Website build job failed (${source}):`, err);
+
+    if (releaseOnFailure) {
+      await releaseWebsiteBuild(userId).catch(() => {});
+    }
+
+    const text =
+      `❌ <b>Website build failed</b>\n\n` +
+      `${escapeHtml(err?.message || 'Unknown error')}\n\n` +
+      `${releaseOnFailure ? '✅ Your daily website limit was not used.' : ''}`;
+
+    if (statusMessageId) {
+      await safeEdit(chatId, statusMessageId, text, {
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+      });
+    } else {
+      await safeSend(chatId, text, {
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+      });
+    }
+  }
+}
+
+async function startWebsiteBuild({
+  ctx,
+  userId,
+  context,
+  source = 'manual',
+  initialStatus = '🧠 <b>Groq AI is rebuilding the website…</b>',
+}) {
+  if (!isNetlifyEnabled() || !isGroqEnabled()) {
+    const missing = [];
+    if (!isGroqEnabled()) missing.push('GROQ_API_KEY');
+    if (!isNetlifyEnabled()) missing.push('NETLIFY_AUTH_TOKEN');
+
+    await ctx.reply(
+      `❌ Missing configuration: <code>${missing.join(', ')}</code>`,
+      { parse_mode: 'HTML', reply_markup: buildContactKeyboard() }
+    );
+    return null;
+  }
+
+  const reservation = await reserveWebsiteBuild(userId);
+
+  if (!reservation.ok) {
+    const wait = formatRetryAfter(reservation.retryAfterSeconds);
+    await ctx.reply(
+      `⏳ <b>Daily AI website limit reached</b>\n\n` +
+        `You can create <b>${reservation.limit || 1}</b> AI website per day.\n` +
+        `Next build available in <b>${wait}</b>.\n\n` +
+        `Code extraction still works normally.`,
+      { parse_mode: 'HTML', reply_markup: buildContactKeyboard() }
+    );
+    return null;
+  }
+
+  const status = await ctx.reply(initialStatus, { parse_mode: 'HTML' });
+
+  const releaseOnFailure = Boolean(
+    reservation.ok && !reservation.bypass && !reservation.unlimited
+  );
+
+  void executeWebsiteBuildJob({
+    chatId: ctx.chat.id,
+    userId,
+    context,
+    statusMessageId: status.message_id,
+    releaseOnFailure,
+    source,
+  });
+
+  return reservation;
 }
 
 /* ============================================================
@@ -648,77 +821,15 @@ bot.callbackQuery('rebuild_netlify', async (ctx) => {
     return;
   }
 
-  await ctx.answerCallbackQuery({ text: '🚀 Rebuilding website…' });
+  await ctx.answerCallbackQuery({ text: '🚀 Starting website build…' });
 
-  if (!isNetlifyEnabled()) {
-    await ctx.reply(
-      '❌ NETLIFY_AUTH_TOKEN is not configured.\nAdd it in Render → Environment to enable live website creation.'
-    );
-    return;
-  }
-
-  const status = await ctx.reply('🧠 <b>Groq AI is rebuilding the website…</b>', {
-    parse_mode: 'HTML',
+  await startWebsiteBuild({
+    ctx,
+    userId,
+    context: cached,
+    source: 'button',
+    initialStatus: '🧠 <b>Groq AI is rebuilding the website…</b>',
   });
-
-  try {
-    const rebuilt = await rebuildWebsiteWithGroq({
-      finalUrl: cached.finalUrl,
-      title: cached.title,
-      html: cached.rawHtml,
-      inlineStyles: cached.inlineStyles,
-      inlineScripts: cached.inlineScripts,
-      linkedStyles: cached.linkedStyles,
-      linkedScripts: cached.linkedScripts,
-    });
-
-    await editOrReply(
-      ctx,
-      status,
-      `🧠 <b>Rebuild done</b>\n${escapeHtml(rebuilt.aiNote || '')}\n\n🚀 <b>Uploading to Netlify…</b>`
-    );
-
-    const files = [
-      { name: 'index.html', data: rebuilt.indexHtml },
-    ];
-    if (rebuilt.stylesCss && rebuilt.stylesCss.trim()) {
-      files.push({ name: 'styles.css', data: rebuilt.stylesCss });
-    }
-    if (rebuilt.appJs && rebuilt.appJs.trim()) {
-      files.push({ name: 'app.js', data: rebuilt.appJs });
-    }
-
-    const deployed = await deployToNetlify({
-      files,
-      finalUrl: cached.finalUrl,
-    });
-
-    await ctx.reply(
-      `🌐 <b>Website Live!</b>\n\n` +
-        `🔗 <a href="${deployed.url}">${deployed.url}</a>\n\n` +
-        `🛠️ <a href="${deployed.adminUrl}">Netlify Admin</a>\n` +
-        `🧠 ${escapeHtml(rebuilt.aiNote || '')}\n` +
-        `📦 Files: ${files.map((f) => f.name).join(', ')}${FOOTER}`,
-      {
-        parse_mode: 'HTML',
-        disable_web_page_preview: false,
-      }
-    );
-
-    await sendFile(
-      ctx,
-      deployed.zipBuffer,
-      `${deployed.siteName || 'website'}.zip`,
-      '📦 Downloadable ZIP of the rebuilt website (also uploaded to Netlify)'
-    );
-  } catch (err) {
-    console.error('rebuild_netlify error:', err);
-    await editOrReply(
-      ctx,
-      status,
-      `❌ <b>Rebuild / Netlify deploy failed</b>\n\n${escapeHtml(err?.message || 'Unknown error')}`
-    );
-  }
 });
 
 /* ============================================================
@@ -773,9 +884,10 @@ bot.command('code', async (ctx) => {
 bot.command('ai', async (ctx) => {
   const question = String(ctx.match || '').trim();
   if (!question) {
-    await ctx.reply('🤖 Usage: <code>/ai your question</code>\nExample: <code>/ai write a modern landing page for a shoe store</code>', {
-      parse_mode: 'HTML',
-    });
+    await ctx.reply(
+      '🤖 Usage: <code>/ai your question</code>\nExample: <code>/ai write a modern landing page for a shoe store</code>',
+      { parse_mode: 'HTML' }
+    );
     return;
   }
   await handleAiQuestion(ctx, question);
@@ -792,7 +904,8 @@ bot.command('rebuild', async (ctx) => {
     return;
   }
 
-  const status = await ctx.reply('🛰️ <b>Fetching &amp; rebuilding with Groq…</b>', {
+  const userId = ctx.from?.id || ctx.chat.id;
+  const status = await ctx.reply('🛰️ <b>Fetching page…</b>', {
     parse_mode: 'HTML',
   });
 
@@ -803,7 +916,11 @@ bot.command('rebuild', async (ctx) => {
       return;
     }
 
-    const page = await fetchPage(url, { timeoutMs: TIMEOUT_MS, maxBytes: MAX_BYTES });
+    const page = await fetchPage(url, {
+      timeoutMs: TIMEOUT_MS,
+      maxBytes: MAX_BYTES,
+    });
+
     if (!page.ok) {
       await editOrReply(ctx, status, `❌ Site returned HTTP ${page.status}`);
       return;
@@ -812,7 +929,7 @@ bot.command('rebuild', async (ctx) => {
     const extracted = extractFromHtml(page.text, page.finalUrl);
     const info = analyzePage(page.text);
 
-    saveExtractionContext(ctx.from?.id || ctx.chat.id, {
+    const context = {
       finalUrl: page.finalUrl,
       title: info.title,
       frameworks: info.frameworks,
@@ -821,48 +938,23 @@ bot.command('rebuild', async (ctx) => {
       inlineScripts: extracted.inlineScripts,
       linkedStyles: extracted.linkedStyles,
       linkedScripts: extracted.linkedScripts,
-    });
+    };
 
-    const rebuilt = await rebuildWebsiteWithGroq({
-      finalUrl: page.finalUrl,
-      title: info.title,
-      html: page.text,
-      inlineStyles: extracted.inlineStyles,
-      inlineScripts: extracted.inlineScripts,
-      linkedStyles: extracted.linkedStyles,
-      linkedScripts: extracted.linkedScripts,
-    });
+    saveExtractionContext(userId, context);
 
-    if (!isNetlifyEnabled()) {
-      await editOrReply(
-        ctx,
-        status,
-        `⚠️ Rebuilt with Groq, but <b>NETLIFY_AUTH_TOKEN</b> is missing so I can't deploy yet.\n\n${escapeHtml(rebuilt.aiNote || '')}`
-      );
-      return;
-    }
-
-    await editOrReply(ctx, status, '🚀 <b>Uploading rebuilt website to Netlify…</b>');
-
-    const files = [{ name: 'index.html', data: rebuilt.indexHtml }];
-    if (rebuilt.stylesCss?.trim()) files.push({ name: 'styles.css', data: rebuilt.stylesCss });
-    if (rebuilt.appJs?.trim()) files.push({ name: 'app.js', data: rebuilt.appJs });
-
-    const deployed = await deployToNetlify({ files, finalUrl: page.finalUrl });
-
-    await ctx.reply(
-      `🌐 <b>Website Live!</b>\n\n` +
-        `🔗 <a href="${deployed.url}">${deployed.url}</a>\n\n` +
-        `🧠 ${escapeHtml(rebuilt.aiNote || '')}${FOOTER}`,
-      { parse_mode: 'HTML' }
-    );
-
-    await sendFile(
+    await editOrReply(
       ctx,
-      deployed.zipBuffer,
-      `${deployed.siteName || 'rebuilt-site'}.zip`,
-      '📦 Rebuilt website ZIP (also deployed on Netlify)'
+      status,
+      `✅ Extracted <code>${escapeHtml(page.finalUrl)}</code>\nStarting AI rebuild…`
     );
+
+    await startWebsiteBuild({
+      ctx,
+      userId,
+      context,
+      source: 'command',
+      initialStatus: '🧠 <b>Groq AI is rebuilding the website…</b>',
+    });
   } catch (err) {
     console.error('/rebuild error:', err);
     await editOrReply(
@@ -898,7 +990,10 @@ async function handleAiQuestion(ctx, question) {
 
     await editOrReply(ctx, status, chunks[0] || '🤖 Done.');
     for (let i = 1; i < chunks.length; i++) {
-      await ctx.reply(chunks[i], { parse_mode: 'HTML', disable_web_page_preview: true });
+      await ctx.reply(chunks[i], {
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+      });
     }
   } catch (err) {
     await editOrReply(
@@ -917,7 +1012,6 @@ bot.on('message:text', async (ctx) => {
   const text = ctx.message.text.trim();
   if (text.startsWith('/')) return;
 
-  // Natural "ai ..." trigger
   if (/^ai\s+/i.test(text) && !/https?:\/\//i.test(text)) {
     const question = text.replace(/^ai\s+/i, '').trim();
     if (question) {
@@ -935,6 +1029,7 @@ bot.on('message:text', async (ctx) => {
     });
     return;
   }
+
   await handleUrl(ctx, url);
 });
 
@@ -1030,8 +1125,7 @@ async function handleUrl(ctx, urlStr) {
     const info = analyzePage(page.text);
     const allUrls = extractAllUrls(page.text, page.finalUrl);
 
-    // Save context for "Create Website → Netlify" button
-    saveExtractionContext(userId, {
+    const contextForBuild = {
       finalUrl: page.finalUrl,
       title: info.title,
       frameworks: info.frameworks,
@@ -1040,7 +1134,9 @@ async function handleUrl(ctx, urlStr) {
       inlineScripts: rawExtracted.inlineScripts,
       linkedStyles: rawExtracted.linkedStyles,
       linkedScripts: rawExtracted.linkedScripts,
-    });
+    };
+
+    saveExtractionContext(userId, contextForBuild);
 
     const joinedJs = rawExtracted.inlineScripts.join('\n\n');
     const obf = analyzeObfuscation(joinedJs);
@@ -1051,6 +1147,9 @@ async function handleUrl(ctx, urlStr) {
     const beautifiedStyles = rawExtracted.inlineStyles.map(safeBeautifyCss);
 
     const rawLines = page.text.split('\n').length;
+
+    const limitLabel =
+      DAILY_WEBSITE_LIMIT <= 0 ? 'unlimited' : `${DAILY_WEBSITE_LIMIT} per ${WEBSITE_LIMIT_HOURS}h`;
 
     const reportLines = [];
     reportLines.push(`🛰️ <b>${BRAND_NAME} · Report</b>`);
@@ -1153,10 +1252,15 @@ async function handleUrl(ctx, urlStr) {
       `▫️ <code>${filenameFromUrl(page.finalUrl, 'txt', 'urls')}</code>`
     );
 
-    if (isNetlifyEnabled() || isGroqEnabled()) {
+    if (AUTO_BUILD_WEBSITE && isNetlifyEnabled() && isGroqEnabled()) {
       reportLines.push('');
       reportLines.push(
-        `🌐 <b>Want the exact website live?</b>\nTap <b>Create Website → Netlify</b> below.`
+        `🌐 <b>Auto-hosting on Netlify:</b> enabled (${limitLabel})\nBuilding your live site automatically below…`
+      );
+    } else if (isNetlifyEnabled() || isGroqEnabled()) {
+      reportLines.push('');
+      reportLines.push(
+        `🌐 <b>Want the exact website live?</b>\nTap <b>Create Website → Netlify</b> below. (${limitLabel})`
       );
     }
 
@@ -1241,6 +1345,16 @@ async function handleUrl(ctx, urlStr) {
           allUrls.length > 500 ? ' (first 500)' : ''
         }`
       );
+    }
+
+    if (AUTO_BUILD_WEBSITE && isNetlifyEnabled() && isGroqEnabled()) {
+      await startWebsiteBuild({
+        ctx,
+        userId,
+        context: contextForBuild,
+        source: 'auto',
+        initialStatus: '🧠 <b>Auto-building this website with Groq AI…</b>',
+      });
     }
   } catch (err) {
     console.error('handleUrl error:', err);
@@ -1327,6 +1441,10 @@ function createWebApp() {
       brandOwner: BRAND_OWNER,
       aiEnabled: isGroqEnabled(),
       netlifyEnabled: isNetlifyEnabled(),
+      autoBuildWebsite: AUTO_BUILD_WEBSITE,
+      websiteDailyLimit: DAILY_WEBSITE_LIMIT,
+      websiteLimitHours: WEBSITE_LIMIT_HOURS,
+      limitsBackend: getLimitsBackend(),
     });
   });
 
@@ -1340,7 +1458,10 @@ function createWebApp() {
       websiteGate: REQUIRE_JOIN,
       groqEnabled: isGroqEnabled(),
       netlifyEnabled: isNetlifyEnabled(),
-      groqModel: process.env.GROQ_MODEL || 'llama-3.3-70b-versatile',
+      autoBuildWebsite: AUTO_BUILD_WEBSITE,
+      websiteDailyLimit: DAILY_WEBSITE_LIMIT,
+      websiteLimitHours: WEBSITE_LIMIT_HOURS,
+      limitsBackend: getLimitsBackend(),
       access: getAccessStats(),
       timestamp: new Date().toISOString(),
     })
@@ -1516,6 +1637,9 @@ function createWebApp() {
 
   /* ----- Protected AI + Netlify rebuild API ----- */
   app.post('/api/rebuild', async (req, res) => {
+    let reservation = null;
+    let userId = null;
+
     try {
       const token = req.headers['x-access-token'] || req.body?.token || '';
       const auth = verifySession(token);
@@ -1527,10 +1651,12 @@ function createWebApp() {
         });
       }
 
-      if (!isNetlifyEnabled()) {
+      userId = auth.session.userId;
+
+      if (!isNetlifyEnabled() || !isGroqEnabled()) {
         return res.status(400).json({
           ok: false,
-          error: 'NETLIFY_AUTH_TOKEN is not configured on server.',
+          error: 'GROQ_API_KEY or NETLIFY_AUTH_TOKEN is not configured on server.',
         });
       }
 
@@ -1544,6 +1670,7 @@ function createWebApp() {
         timeoutMs: TIMEOUT_MS,
         maxBytes: MAX_BYTES,
       });
+
       if (!page.ok) {
         return res.status(502).json({
           ok: false,
@@ -1553,6 +1680,19 @@ function createWebApp() {
 
       const extracted = extractFromHtml(page.text, page.finalUrl);
       const info = analyzePage(page.text);
+
+      reservation = await reserveWebsiteBuild(userId);
+
+      if (!reservation.ok) {
+        return res.status(429).json({
+          ok: false,
+          error: `Daily AI website limit reached. Try again in ${formatRetryAfter(
+            reservation.retryAfterSeconds
+          )}.`,
+          retryAfterSeconds: reservation.retryAfterSeconds,
+          limit: reservation.limit,
+        });
+      }
 
       const rebuilt = await rebuildWebsiteWithGroq({
         finalUrl: page.finalUrl,
@@ -1586,6 +1726,16 @@ function createWebApp() {
         usedAi: rebuilt.usedAi,
       });
     } catch (err) {
+      if (
+        reservation &&
+        reservation.ok &&
+        !reservation.bypass &&
+        !reservation.unlimited &&
+        userId
+      ) {
+        await releaseWebsiteBuild(userId).catch(() => {});
+      }
+
       return res.status(500).json({
         ok: false,
         error: err?.message || friendlyError(err),
@@ -1606,14 +1756,20 @@ async function main() {
   if (!isGroqEnabled()) {
     console.warn('⚠️ GROQ_API_KEY missing — AI and AI rebuild disabled');
   } else {
-    console.log(`🧠 Groq AI enabled (${process.env.GROQ_MODEL || 'llama-3.3-70b-versatile'})`);
+    console.log(`🧠 Groq AI enabled (${process.env.GROQ_MODEL || 'auto'})`);
   }
 
   if (!isNetlifyEnabled()) {
     console.warn('⚠️ NETLIFY_AUTH_TOKEN missing — Netlify deploy disabled');
   } else {
-    console.log('🌐 Netlify deploy enabled');
+    console.log('🌐 Netlify deploy enabled (auto-public)');
   }
+
+  console.log(
+    `🧮 Website limit: ${
+      DAILY_WEBSITE_LIMIT <= 0 ? 'unlimited' : `${DAILY_WEBSITE_LIMIT} per ${WEBSITE_LIMIT_HOURS}h`
+    } (${getLimitsBackend()}) · auto-build: ${AUTO_BUILD_WEBSITE ? 'ON' : 'OFF'}`
+  );
 
   if (USE_WEBHOOK) {
     const app = createWebApp();
